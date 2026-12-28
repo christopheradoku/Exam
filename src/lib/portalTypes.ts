@@ -15,6 +15,16 @@ export const defaultGradeBands: GradeBand[] = [
   { label: "F", minimum: 0, maximum: 39 },
 ]
 
+export const submissionReasons = {
+  manual: "Submitted by student",
+  timeout: "Time expired",
+  hidden: "Exam tab hidden",
+  fullscreen: "Exited fullscreen",
+  leave: "Page left or refreshed",
+  upload: "Photo window ended",
+} as const
+export type SubmissionReason = keyof typeof submissionReasons
+
 export type ExamAttempt = {
   id: string
   studentId?: string
@@ -27,12 +37,18 @@ export type ExamAttempt = {
   theoryMax?: number
   theoryReport?: Array<{ questionId: string; awardedMarks: number; maxMarks: number; workedOutSolution: string; feedback: string }>
   photoAnswers?: Record<string, string>
+  photoQuestionIds?: string[]
   teacherReviewed?: boolean
   status: "submitted" | "locked" | "graded"
   warnings: number
   reshuffleCount: number
   shuffleSeed?: string
   answers: Record<string, string>
+  endedBy?: SubmissionReason
+  sessionChanges?: number
+  clipboardBlocks?: number
+  cameraInterrupted?: boolean
+  startedAt?: string
 }
 
 export type PortalExam = {
@@ -48,12 +64,23 @@ export type PortalExam = {
   maxWarnings: number
   maxRetries: number
   maxAttempts: number
+  shuffleObjectives?: boolean
   gradeBands: GradeBand[]
   /** Classes whose current and future students may take this exam. */
   assignedClassIds?: string[]
   photoUploadWindowMinutes?: number
   photoUploadWindows?: Record<string, { openedAt: string; closesAt: string }>
   candidateStartTimes?: Record<string, {
+    attemptId?: string
+    sessionId?: string
+    clientId?: string
+    shuffleSeed?: string
+    draft?: Record<string, string>
+    photos?: Record<string, string>
+    revision?: number
+    sessionChanges?: number
+    clipboardBlocks?: number
+    cameraInterrupted?: boolean
     startedAt: string
     deadlineAt: string
     candidateName?: string

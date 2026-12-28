@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { loginLimit } from "../../../../server/auth"
 import {
   createStudentSession,
   studentSessionCookieName,
@@ -15,9 +16,11 @@ export async function POST(request: NextRequest) {
     ? normalizeStudentNumber(body.studentNumber)
     : ""
   const password = typeof body?.password === "string" ? body.password : ""
-  if (!studentNumber || !password)
+  if (!studentNumber || studentNumber.length > 32 || !password || password.length > 128)
     return NextResponse.json({ error: "Enter your Student ID and password." }, { status: 400 })
 
+  const limited = await loginLimit(request, "student:" + studentNumber)
+  if (limited) return limited
   const store = await getStudentStore()
   const student = store.students.find((item) => item.studentNumber === studentNumber)
   if (!student || !verifyStudentPassword(password, student.passwordHash))
@@ -28,7 +31,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "This student account is disabled. Contact your teacher." }, { status: 403 })
 
   const remember = body?.remember === true
-  const token = await createStudentSession(student.id, remember)
+  const token = await createStudentSession(student.id, remember, student.passwordHash)
+  if (!token) return NextResponse.json({ error: "Your sign-in details changed. Try again." }, { status: 401 })
   const response = NextResponse.json({ ok: true, student: publicStudent(student) })
   response.cookies.set(
     studentSessionCookieName(),

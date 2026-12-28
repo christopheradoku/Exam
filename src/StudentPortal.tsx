@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
+import { UiIcon } from "./UiIcon"
 import type { StudentAggregate, StudentClass, StudentExamAssignment, StudentProfile } from "./lib/studentTypes"
 
 type Dashboard = { student: StudentProfile; exams: StudentExamAssignment[]; aggregate?: StudentAggregate }
@@ -53,7 +54,7 @@ export default function StudentPortal() {
   const [notice, setNotice] = useState("")
   const [studentNumber, setStudentNumber] = useState("")
   const [password, setPassword] = useState("")
-  const [remember, setRemember] = useState(true)
+  const [remember, setRemember] = useState(false)
   const [fullName, setFullName] = useState("")
   const [waecCandidateNumber, setWaecCandidateNumber] = useState("")
   const [classId, setClassId] = useState("")
@@ -207,7 +208,7 @@ export default function StudentPortal() {
       if (!response.ok) throw new Error(body.error || "Could not change password.")
       setNewPassword("")
       setNotice("Your password has been updated.")
-      await loadDashboard()
+      if (!openNextPage()) await loadDashboard()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not change password.")
     } finally {
@@ -216,10 +217,17 @@ export default function StudentPortal() {
   }
 
   async function signOut() {
-    await fetch("/api/student-auth/logout", { method: "POST" })
-    setDashboard(null)
-    setMode("login")
-    setNotice("You have signed out.")
+    try {
+      const response = await fetch("/api/student-auth/logout", { method: "POST" })
+      if (!response.ok) throw new Error()
+      // A full navigation also discards any outstanding dashboard refreshes.
+      setStudentNumber("")
+      setRemember(false)
+      setDashboard(null)
+      window.location.replace("/student")
+    } catch {
+      setError("Sign-out could not be confirmed. Reconnect and sign out before leaving this device.")
+    }
   }
 
   if (checkingSession)
@@ -240,10 +248,10 @@ export default function StudentPortal() {
             <form className="student-auth-form" onSubmit={signIn}>
               <label>School Student ID<input autoComplete="username" value={studentNumber} onChange={(event) => setStudentNumber(event.target.value)} placeholder="e.g. STU-02418" required /></label>
               <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password" required /></label>
-              <label className="remember-device"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /><span><strong>Remember me on this device</strong><small>Uncheck this on a shared school computer.</small></span></label>
+              <label className="remember-device"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /><span><strong>Stay signed in for 30 days</strong><small>Use only on a personal device. Sign out on shared computers.</small></span></label>
               {error && <div className="inline-error" role="alert">{error}</div>}
-              <button className="primary-button wide" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-              <button className="student-mode-switch" type="button" onClick={() => { setMode("register"); setError(""); setNotice("") }}>New student? Request an account</button>
+              <button className="primary-button wide" disabled={busy}>{busy ? "Signing in…" : <>Sign in <UiIcon name="next" /></>}</button>
+              <button className="student-mode-switch" type="button" onClick={() => { setMode("register"); setPassword(""); setRemember(false); setError(""); setNotice("") }}>New student? Request an account</button>
             </form>
           ) : (
             <form className="student-auth-form" onSubmit={register}>
@@ -255,8 +263,8 @@ export default function StudentPortal() {
               <label>Confirm password<input type="password" autoComplete="new-password" minLength={8} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Enter it again" required /></label>
               {error && <div className="inline-error" role="alert">{error}</div>}
               {!classes.length && <div className="student-notice" role="status">Your school has not added any classes yet. Contact the admin to create your class before registering.</div>}
-              <button className="primary-button wide" disabled={busy || !classes.length}>{busy ? "Submitting…" : "Submit registration"}</button>
-              <button className="student-mode-switch" type="button" onClick={() => { setMode("login"); setError(""); setNotice("") }}>Already registered? Sign in</button>
+              <button className="primary-button wide" disabled={busy || !classes.length}>{busy ? "Submitting…" : <><UiIcon name="addStudent" /> Submit registration</>}</button>
+              <button className="student-mode-switch" type="button" onClick={() => { setMode("login"); setPassword(""); setConfirmPassword(""); setError(""); setNotice("") }}>Already registered? Sign in</button>
             </form>
           )}
           <div className="student-auth-foot">If you have forgotten your password, ask your teacher for a reset.</div>
@@ -282,9 +290,10 @@ export default function StudentPortal() {
     <main className="student-portal-page">
       <header className="student-portal-header">
         <a className="student-brand" href="/student"><span className="brand-mark">W</span><span><strong>Virtual Exam</strong><small>Student portal</small></span></a>
-        <div className="student-portal-user"><span className="student-admin-avatar">{student.fullName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</span><span><strong>{student.fullName}</strong><small>{student.studentNumber} · {student.className}</small></span><button className="secondary-button" onClick={() => void signOut()}>Sign out</button></div>
+        <div className="student-portal-user"><span className="student-admin-avatar">{student.fullName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</span><span><strong>{student.fullName}</strong><small>{student.studentNumber} · {student.className}</small></span><button className="secondary-button" onClick={() => void signOut()}><UiIcon name="logout" /> Sign out</button></div>
       </header>
       <div className="student-portal-content">
+        {error && !needsPasswordChange && <div className="inline-error" role="alert">{error}</div>}
         {needsPasswordChange ? (
           <section className="student-password-card">
             <span className="eyebrow">SECURITY UPDATE REQUIRED</span>
@@ -329,7 +338,7 @@ export default function StudentPortal() {
                     className="secondary-button"
                     onClick={() => setView("history")}
                   >
-                    View all results
+                    View all results <UiIcon name="chevron" />
                   </button>
                 </div>
                 <div className="student-result-cards">
@@ -366,12 +375,12 @@ export default function StudentPortal() {
               </section>
             )}
             <section className="student-summary-grid">
-              <article><small>Ready now</small><strong>{readyCount}</strong><span>Assigned exams you can start</span></article>
-              <article><small>Upcoming</small><strong>{upcomingCount}</strong><span>Scheduled for a later time</span></article>
-              <article><small>Results</small><strong>{resultCount}</strong><span>Submitted attempts</span></article>
+              <article><small><UiIcon name="ready" /> Ready now</small><strong>{readyCount}</strong><span>Assigned exams you can start</span></article>
+              <article><small><UiIcon name="schedule" /> Upcoming</small><strong>{upcomingCount}</strong><span>Scheduled for a later time</span></article>
+              <article><small><UiIcon name="results" /> Results</small><strong>{resultCount}</strong><span>Submitted attempts</span></article>
             </section>
             <section className="student-dashboard-panel">
-              <div className="student-list-heading"><div><h2>{view === "exams" ? "My examinations" : "Results and past exams"}</h2><p>{view === "exams" ? "Your upcoming and active assignments." : "Submitted results, expired assignments, and locked attempts."}</p></div><div className="student-list-tabs"><button className={view === "exams" ? "active" : ""} onClick={() => setView("exams")}>Exams <span>{activeExams.length}</span></button><button className={view === "history" ? "active" : ""} onClick={() => setView("history")}>History <span>{historyExams.length}</span></button></div></div>
+              <div className="student-list-heading"><div><h2>{view === "exams" ? "My examinations" : "Results and past exams"}</h2><p>{view === "exams" ? "Your upcoming and active assignments." : "Your submitted attempts and expired assignments."}</p></div><div className="student-list-tabs"><button className={view === "exams" ? "active" : ""} onClick={() => setView("exams")}><UiIcon name="exam" /> Exams <span>{activeExams.length}</span></button><button className={view === "history" ? "active" : ""} onClick={() => setView("history")}><UiIcon name="history" /> History <span>{historyExams.length}</span></button></div></div>
               {currentList.length ? (
                 <div className="student-exam-cards">
                   {currentList.map((exam) => {
@@ -385,7 +394,7 @@ export default function StudentPortal() {
                           </div>}
                         </div>
                         <div className="student-exam-card-action">
-                          {hasResult && exam.canRetry ? <a className="primary-button" href={`/exam/${exam.id}`}>Retry exam · {exam.attemptsRemaining} left</a> : (exam.status === "ready" || exam.status === "in-progress") ? <a className="primary-button" href={`/exam/${exam.id}`}>{exam.status === "ready" ? "View instructions" : "Resume exam"}</a> : hasResult ? <span className="student-card-note">Saved to your history</span> : exam.status === "upcoming" ? <span className="student-card-note">Available at the scheduled time</span> : <span className="student-card-note">Contact your teacher for help</span>}
+                          {hasResult && exam.canRetry ? <a className="primary-button" href={`/exam/${exam.id}`}><UiIcon name="retry" /> Retry exam · {exam.attemptsRemaining} left</a> : (exam.status === "ready" || exam.status === "in-progress") ? <a className="primary-button" href={`/exam/${exam.id}`}>{exam.status === "ready" ? "View instructions" : "Resume exam"} <UiIcon name="next" /></a> : hasResult ? <span className="student-card-note">Saved to your history</span> : exam.status === "upcoming" ? <span className="student-card-note">Available at the scheduled time</span> : <span className="student-card-note">Contact your teacher for help</span>}
                         </div>
                       </article>
                     )

@@ -369,3 +369,71 @@
   .student-management-grid{grid-template-columns:1fr}.student-add-fields{grid-template-columns:1fr}.student-create-row{grid-template-columns:1fr}.student-create-panel>.primary-button{margin:0 16px}.student-edit-form{grid-template-columns:1fr}.student-edit-form button{grid-column:auto}.student-class-list{margin-right:12px;margin-left:12px}
   .exam-class-options{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* Use the same inline Lucide treatment as the church site. */
+.ui-icon { display: inline-block; flex-shrink: 0; vertical-align: -.125em }
+.hero-points span, .login-card .student-portal-link, .student-summary-grid small,
+.student-list-tabs button, .session-end, .session-notes small, .student-progress > span,
+.photo-preview-wrap > strong { display: flex; align-items: center; gap: 6px }
+.hero-points span { gap: 10px }
+.hero-points .ui-icon { font-size: 17px; color: #7ddbb6 }
+.secure-pill .ui-icon, .photo-preview-wrap > strong { color: #157451 }
+.login-card .student-portal-link, .student-list-tabs button { justify-content: center }
+.student-summary-grid small, .student-list-tabs button { font-size: 11px }
+.student-summary-grid .ui-icon { font-size: 16px; color: #376ac0 }
+.student-summary-grid article:first-child .ui-icon { color: #17865f }
+.student-summary-grid article:last-child .ui-icon { color: #7751b3 }
+.student-list-tabs .ui-icon, .exam-submit-bar > span .ui-icon,
+.preflight-warning-note .ui-icon, .session-end .ui-icon { font-size: 14px }
+.user-row > button, .toast > button { display: grid; place-items: center; min-height: 32px; min-width: 32px }
+.student-admin-main summary .ui-icon, .student-admin-danger .ui-icon { margin-right: 3px }
+.session-end, .session-notes small { white-space: normal; line-height: 1.5 }
+.session-end .ui-icon, .section-divider .ui-icon { color: #366ac0 }
+.session-notes { display: grid; gap: 4px; padding-top: 5px }
+.session-notes small, .exam-live-candidate .session-notes small { font-size: 10px; color: #885210 }
+.session-notes .ui-icon { font-size: 13px }
+.exam-rules, .exam-safeguards { display: grid; gap: 11px }
+.exam-safeguards {
+  border: 1px solid #dfe8f5; border-radius: 12px; background: #f7faff;
+  padding: 14px; margin-bottom: 16px;
+}
+.exam-rules p, .exam-safeguards p, .exam-safeguards label {
+  display: flex; align-items: flex-start; gap: 10px; margin: 0;
+  font-size: 12px; line-height: 1.55; color: #465970;
+}
+.exam-safeguards label { padding-bottom: 11px; border-bottom: 1px solid #dfe8f5; cursor: pointer }
+.exam-safeguards span { flex: 1 }
+.exam-safeguards small { display: block; font-size: 11px; margin-top: 3px }
+.exam-safeguards input[type=checkbox] {
+  flex: none; width: 19px; height: 19px; min-height: 0; margin: 1px 0 0; accent-color: #3268ba;
+}
+.exam-safeguards .ui-icon, .exam-rules .ui-icon { margin-top: 1px; color: #3569bb; font-size: 17px }
+.exam-rules strong, .exam-safeguards strong { color: #1d3555 }
+.preflight-warning-note strong, .preflight-warning-note p { font-size: 11px; color: #71561e }
+.student-progress > span { font-size: 11px; letter-spacing: 0; color: #156d52 }
+.student-progress .ui-icon { font-size: 16px }
+.student-progress .save-offline { color: #a23e13 }
+.proctor-badge.camera-warning { background: #fff7e6; border-color: #eedbb5; color: #80530c }
+[data-mobile-phone="true"] .student-progress { padding-block: 6px; gap: 6px }
+[data-mobile-phone="true"] .exam-clock > span { white-space: nowrap }
+[data-mobile-phone="true"] .student-mobile-face-alert { overflow: visible }
+.student-progress > small { font-size: 10px; color: #526480 }
+.camera-retry {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 14px; margin-bottom: 12px; background: #fff7e6; color: #80530c;
+  font-size: 12px; border: 1px solid #eedbb5; border-radius: 10px;
+}
+.camera-retry button { font-weight: 700; color: #2354a1; padding: 6px }
+button:focus-visible, a:focus-visible, input[type=checkbox]:focus-visible,
+.student-option:has(input:focus-visible) { outline: 3px solid #699aeb; outline-offset: 3px }
+@media (max-width: 720px) {
+  .student-summary-grid small { font-size: 10px; flex-wrap: wrap; gap: 4px }
+  .student-list-tabs button { min-height: 38px; padding: 0 6px }
+  .result-table td:nth-child(5)::before { content: 'EXAM SESSION' }
+  .student-progress > small { font-size: 9px }
+  .student-answer { font-size: 16px }
+  .student-progress > span { font-size: 10px; gap: 4px }
+}
+@media print {
+  .student-exam-shell, .student-upload-page { display: none !important }
+}

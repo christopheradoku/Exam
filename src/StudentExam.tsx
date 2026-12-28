@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { useLocalFaceProctor } from "./hooks/useLocalFaceProctor"
-import type { ObjectiveQuestion, TheoryPart } from "./lib/examTypes"
-import { defaultGradeBands, type GradeBand } from "./lib/portalTypes"
+import { UiIcon } from "./UiIcon"
+import { answeredCount, hasAnswer, type ObjectiveQuestion, type TheoryPart } from "./lib/examTypes"
+import { defaultGradeBands, submissionReasons, type SubmissionReason, type GradeBand } from "./lib/portalTypes"
 import type { StudentProfile } from "./lib/studentTypes"
 
 type StudentExamData = {
@@ -13,6 +14,7 @@ type StudentExamData = {
   subject: string
   startTime: string
   endTime: string
+  answersAvailableAt?: string
   durationMinutes: number
   maxAttempts: number
   gradeBands: GradeBand[]
@@ -89,6 +91,7 @@ async function compressHandwrittenPhoto(file: File) {
 async function verifyStudentAccess(
   examId: string,
   action: "enter" | "start" = "enter",
+  clientId?: string,
 ) {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 15000)
@@ -96,7 +99,7 @@ async function verifyStudentAccess(
     const response = await fetch(`/api/student/exams/${examId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, clientId }),
       signal: controller.signal,
     })
     return { response, body: await response.json() }
@@ -156,6 +159,7 @@ function createExamPreview(
     durationMinutes: preview.durationMinutes || 0,
     maxAttempts: preview.maxAttempts ?? 1,
     gradeBands: preview.gradeBands ?? defaultGradeBands,
+    photoUploadWindowMinutes: preview.photoUploadWindowMinutes,
     questions: { paper1: [], paper2: [] },
   }
 }
@@ -219,7 +223,7 @@ function TheoryResponse({
           part.parts.map((child) => renderPart(child, depth + 1))
         ) : (
           <textarea
-            className="student-answer"
+            className="student-answer" maxLength={30000} spellCheck={false} autoComplete="off"
             value={answers[part.id] || ""}
             onChange={(event) => setAnswer(part.id, event.target.value)}
             placeholder="Write your answer clearly, including working where needed."
@@ -236,14 +240,14 @@ function TheoryResponse({
       <h2><ExamText text={question.prompt} /></h2>
       {question.allowPhotoUpload && (
         <p className="handwriting-hint">
-          You may write this answer on paper while camera supervision is active, then photograph it during the final upload window.
+          <UiIcon name="camera" /> You may write this answer on paper while camera supervision is active, then photograph it during the final upload window.
         </p>
       )}
       {question.parts?.length ? (
         question.parts.map((part) => renderPart(part))
       ) : (
         <textarea
-          className="student-answer"
+          className="student-answer" maxLength={30000} spellCheck={false} autoComplete="off"
           value={answers[question.id] || ""}
           onChange={(event) => setAnswer(question.id, event.target.value)}
           placeholder="Write your answer clearly. You may include working and explanations."
@@ -279,10 +283,20 @@ export default function StudentExam({ examId }: { examId: string }) {
   const [photoBusyQuestion, setPhotoBusyQuestion] = useState("")
   const [proctorOn, setProctorOn] = useState(false)
   const [isMobilePhone, setIsMobilePhone] = useState(false)
-  const answerKey = `wassce-answers-${examId}-${studentProfile?.id || "unverified"}`
-  const formRef = useRef<HTMLFormElement>(null)
-  const autoSubmitTriggeredRef = useRef(false)
-  const autoSubmitRef = useRef<(reason: string) => void>(() => undefined)
+  const [saveState, setSaveState] = useState<"Saving…" | "Saved" | "Reconnecting…">("Saved")
+  const [sessionError, setSessionError] = useState("")
+  const [closing, setClosing] = useState<SubmissionReason | null>(null)
+  const credentials = useRef({ clientId: "", attemptId: "" })
+  const latestAnswers = useRef<Record<string, string>>({})
+  const revision = useRef(0)
+  const cameraInterrupted = useRef(false)
+  const clipboardBlocks = useRef(0)
+  const finalizing = useRef(false)
+  const finishRef = useRef<(reason: SubmissionReason) => void>(() => undefined)
+  const saveRef = useRef<() => void>(() => undefined)
+  const serverOffset = useRef(0)
+  const writingEnds = useRef(0)
+  const uploadEnds = useRef(0)
   const deadlineAt = useRef(0)
   const photoUploadDeadlineAt = useRef(0)
 
@@ -323,74 +337,61 @@ export default function StudentExam({ examId }: { examId: string }) {
 
   useEffect(() => {
     if (!proctorOn || !isExamScreen) return
-    let fullscreenWasEntered = Boolean(document.fullscreenElement)
-    const autoSubmit = (reason: string) => {
-      if (autoSubmitTriggeredRef.current) return
-      autoSubmitTriggeredRef.current = true
-      autoSubmitRef.current(reason)
-    }
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden")
-        autoSubmit("The exam tab was left or hidden")
+      if (document.visibilityState === "hidden") finishRef.current("hidden")
     }
     const onFullscreenChange = () => {
-      if (document.fullscreenElement) fullscreenWasEntered = true
-      else if (fullscreenWasEntered) autoSubmit("Fullscreen mode was exited")
+      if (!document.fullscreenElement) finishRef.current("fullscreen")
     }
-    const onPageHide = () => autoSubmit("The exam page was left")
-    const onBeforeUnload = () => autoSubmit("The exam page was closed or refreshed")
-    // Browsers can fire blur during ordinary mobile UI transitions. Only submit
-    // for a blur if the page actually becomes hidden; visibilitychange handles
-    // that case too, while this delay avoids false submissions on focus changes.
-    const onWindowBlur = () => {
-      window.setTimeout(() => {
-        if (document.visibilityState === "hidden")
-          autoSubmit("The exam tab was left or hidden")
-      }, 250)
+    const onPageHide = () => finishRef.current("leave")
+    const prevent = (event: Event) => event.preventDefault()
+    const blockTransfer = (event: Event) => {
+      event.preventDefault()
+      if (!(event instanceof KeyboardEvent && event.repeat)) clipboardBlocks.current++
     }
-    const preventClipboardAction = (event: Event) => event.preventDefault()
-    const preventClipboardShortcut = (event: KeyboardEvent) => {
+    const onInput = (event: Event) => {
+      if (event instanceof InputEvent && /^insertFrom(Paste|Drop)/.test(event.inputType))
+        blockTransfer(event)
+    }
+    const onKey = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase()
       const modifier = event.ctrlKey || event.metaKey
-      if (
-        (modifier && ["a", "c", "x", "v"].includes(key)) ||
-        ((event.shiftKey || event.ctrlKey) && key === "insert") ||
-        (event.shiftKey && key === "delete")
-      ) {
-        event.preventDefault()
-      }
+      if (modifier && ["a", "p", "s"].includes(key)) prevent(event)
+      if ((modifier && ["c", "x", "v"].includes(key)) ||
+          ((event.shiftKey || event.ctrlKey) && key === "insert") ||
+          (event.shiftKey && key === "delete")) blockTransfer(event)
     }
 
+    const forbidden = ["selectstart", "contextmenu", "dragstart"]
+    const transfers = ["copy", "cut", "paste", "drop"]
     document.addEventListener("visibilitychange", onVisibilityChange)
     document.addEventListener("fullscreenchange", onFullscreenChange)
-    document.addEventListener("copy", preventClipboardAction, true)
-    document.addEventListener("cut", preventClipboardAction, true)
-    document.addEventListener("paste", preventClipboardAction, true)
-    document.addEventListener("selectstart", preventClipboardAction, true)
-    document.addEventListener("contextmenu", preventClipboardAction, true)
-    document.addEventListener("dragstart", preventClipboardAction, true)
-    document.addEventListener("keydown", preventClipboardShortcut, true)
+    forbidden.forEach((type) => document.addEventListener(type, prevent, true))
+    transfers.forEach((type) => document.addEventListener(type, blockTransfer, true))
+    document.addEventListener("beforeinput", onInput, true)
+    document.addEventListener("keydown", onKey, true)
     window.addEventListener("pagehide", onPageHide)
-    window.addEventListener("beforeunload", onBeforeUnload)
-    window.addEventListener("blur", onWindowBlur)
+    window.addEventListener("beforeunload", onPageHide)
+    onVisibilityChange()
+    onFullscreenChange()
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange)
       document.removeEventListener("fullscreenchange", onFullscreenChange)
-      document.removeEventListener("copy", preventClipboardAction, true)
-      document.removeEventListener("cut", preventClipboardAction, true)
-      document.removeEventListener("paste", preventClipboardAction, true)
-      document.removeEventListener("selectstart", preventClipboardAction, true)
-      document.removeEventListener("contextmenu", preventClipboardAction, true)
-      document.removeEventListener("dragstart", preventClipboardAction, true)
-      document.removeEventListener("keydown", preventClipboardShortcut, true)
+      forbidden.forEach((type) => document.removeEventListener(type, prevent, true))
+      transfers.forEach((type) => document.removeEventListener(type, blockTransfer, true))
+      document.removeEventListener("beforeinput", onInput, true)
+      document.removeEventListener("keydown", onKey, true)
       window.removeEventListener("pagehide", onPageHide)
-      window.removeEventListener("beforeunload", onBeforeUnload)
-      window.removeEventListener("blur", onWindowBlur)
+      window.removeEventListener("beforeunload", onPageHide)
     }
   }, [isExamScreen, proctorOn])
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    if (proctorOn && proctor.error) cameraInterrupted.current = true
+  }, [proctorOn, proctor.error])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now() + serverOffset.current), 1000)
     return () => window.clearInterval(timer)
   }, [])
   useEffect(() => {
@@ -403,63 +404,99 @@ export default function StudentExam({ examId }: { examId: string }) {
     phoneQuery.addEventListener("change", update)
     return () => phoneQuery.removeEventListener("change", update)
   }, [])
+  const uploading = screen === "upload"
+  const active = (isExamScreen || uploading) && !closing && !sessionError
   useEffect(() => {
-    if (!exam || !["paper1", "paper2", "upload"].includes(screen)) return
-    try {
-      sessionStorage.setItem(
-        answerKey,
-        JSON.stringify({ answers, photoAnswers, candidateNumber }),
-      )
-    } catch {
-      sessionStorage.setItem(
-        answerKey,
-        JSON.stringify({ answers, candidateNumber }),
-      )
+    if (!active) return
+    let disposed = false
+    let saving = false
+    let queued = false
+    async function save() {
+      if (disposed || finalizing.current) return
+      if (saving) {
+        queued = true
+        return
+      }
+      saving = true
+      const snapshot = latestAnswers.current
+      const version = ++revision.current
+      try {
+        const response = await fetch(`/api/student/exams/${examId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(12_000),
+          body: JSON.stringify({
+            action: "heartbeat", ...credentials.current,
+            ...(uploading ? { reason: "upload" } : { answers: snapshot, revision: version }),
+            cameraInterrupted: cameraInterrupted.current, clipboardBlocks: clipboardBlocks.current,
+          }),
+        })
+        const data = await response.json()
+        if (disposed || finalizing.current) return
+        if (data.attempt || (!uploading && data.writingEnded)) {
+          finishRef.current(uploading ? "upload" : "timeout")
+          return
+        }
+        if ([401, 403, 409].includes(response.status)) {
+          setSessionError(data.error || "Return to the student portal to check this attempt.")
+          setProctorOn(false)
+          exitExamFullscreen()
+          return
+        }
+        if (!response.ok) {
+          if (response.status === 400) setError(data.error)
+          throw new Error("Save failed")
+        }
+        const target = uploading ? photoUploadDeadlineAt : deadlineAt
+        const end = uploading ? uploadEnds.current : writingEnds.current
+        if (data.serverTime) target.current = Math.min(target.current, performance.now() + end - data.serverTime)
+        if (snapshot === latestAnswers.current) setSaveState("Saved")
+      } catch {
+        if (!disposed && !finalizing.current) setSaveState("Reconnecting…")
+      } finally {
+        saving = false
+        if (queued && !disposed) {
+          queued = false
+          void save()
+        }
+      }
     }
-  }, [answerKey, answers, photoAnswers, candidateNumber, exam, screen])
-  useEffect(() => {
-    if (!exam || !["paper1", "paper2"].includes(screen)) return
-    const sendProgress = () => {
-      const totalQuestionCount = exam.questions.paper1.length + exam.questions.paper2.length
-      const answeredCount = [...exam.questions.paper1, ...exam.questions.paper2]
-        .filter((question) => answers[question.id]?.trim()).length
-      void fetch(`/api/student/exams/${exam.id}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "heartbeat", answeredCount, totalQuestionCount }),
-      }).catch(() => undefined)
+    saveRef.current = save
+    const heartbeat = window.setInterval(save, 10_000)
+    // A long period of continuous typing can postpone the debounced save.
+    // Flush once more just before the server closes writing.
+    const flush = uploading ? undefined : window.setTimeout(save, Math.max(0, deadlineAt.current - performance.now() - 1500))
+    window.addEventListener("online", save)
+    return () => {
+      disposed = true
+      saveRef.current = () => undefined
+      window.clearInterval(heartbeat)
+      window.clearTimeout(flush)
+      window.removeEventListener("online", save)
     }
-    sendProgress()
-    const timer = window.setInterval(sendProgress, 5000)
-    return () => window.clearInterval(timer)
-  }, [answers, exam, screen])
-  useEffect(() => {
-    if (!exam || !["paper1", "paper2"].includes(screen)) return
-    if (!deadlineAt.current) return
-    const tick = () => {
-      const seconds = Math.max(
-        0,
-        Math.ceil((deadlineAt.current - Date.now()) / 1000),
-      )
-      setRemaining(seconds)
-      if (seconds === 0) formRef.current?.requestSubmit()
-    }
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => window.clearInterval(timer)
-  }, [exam?.id, screen])
+  }, [examId, active, uploading])
 
   useEffect(() => {
-    if (screen !== "upload" || !photoUploadDeadlineAt.current) return
+    if (!active || uploading || saveState === "Saved") return
+    const delay = saveState === "Reconnecting…" ? 3000 :
+      deadlineAt.current - performance.now() < 4000 ? 0 : 500
+    const timer = window.setTimeout(() => saveRef.current(), delay)
+    return () => window.clearTimeout(timer)
+  }, [answers, active, uploading, saveState])
+
+  useEffect(() => {
+    if (!active) return
     const tick = () => {
-      const seconds = Math.max(0, Math.ceil((photoUploadDeadlineAt.current - Date.now()) / 1000))
-      setUploadSeconds(seconds)
-      if (seconds === 0 && !photoBusyQuestion) formRef.current?.requestSubmit()
+      const end = uploading ? photoUploadDeadlineAt.current : deadlineAt.current
+      const seconds = Math.max(0, Math.ceil((end - performance.now()) / 1000))
+      if (uploading) setUploadSeconds(seconds)
+      else setRemaining(seconds)
+      if (!seconds) finishRef.current(uploading ? "upload" : "timeout")
     }
     tick()
-    const timer = window.setInterval(tick, 1000)
+    const timer = window.setInterval(tick, 250)
     return () => window.clearInterval(timer)
-  }, [screen, photoBusyQuestion])
+  }, [active, uploading])
 
   const countdown = useMemo(
     () =>
@@ -476,6 +513,10 @@ export default function StudentExam({ examId }: { examId: string }) {
     setError("")
     try {
       const { response, body } = await verifyStudentAccess(examId)
+      if (body.serverTime) {
+        serverOffset.current = body.serverTime - Date.now()
+        setNow(body.serverTime)
+      }
       if (body.gate === "early") {
         setGate("early")
         if (body.startTime)
@@ -486,40 +527,19 @@ export default function StudentExam({ examId }: { examId: string }) {
       }
       if (body.gate === "closed") {
         setGate("closed")
+        setError(body.error || "This examination has closed.")
         return
       }
       if (!response.ok)
         throw new Error(body.error || "Unable to enter this exam.")
       setExam(body.exam)
       setGate("")
-      const saved = sessionStorage.getItem(answerKey)
-      const savedAttempt = saved
-        ? JSON.parse(saved) as {
-            answers?: Record<string, string>
-            photoAnswers?: Record<string, string>
-            candidateNumber?: string
-          }
-        : null
-      setAnswers(
-        savedAttempt?.candidateNumber === candidateNumber
-          ? savedAttempt.answers || {}
-          : {},
-      )
-      setPhotoAnswers(
-        savedAttempt?.candidateNumber === candidateNumber
-          ? savedAttempt.photoAnswers || {}
-          : {},
-      )
-      autoSubmitTriggeredRef.current = false
-      setAutoSubmitReason("")
       proctor.reset()
       setProctorOn(false)
       setScreen("preflight")
     } catch (cause) {
       setGate("")
-      setError(
-        cause instanceof Error ? cause.message : "Unable to enter this exam.",
-      )
+      setError(cause instanceof Error ? cause.message : "Unable to enter this exam.")
     } finally {
       setBusy(false)
     }
@@ -527,47 +547,50 @@ export default function StudentExam({ examId }: { examId: string }) {
 
   async function beginExam() {
     proctor.enableAlertAudio()
-    if (!proctor.ready) {
-      setError(
-        "Complete the camera check before starting. If the camera cannot detect you, ask the invigilator for help.",
-      )
-      return
-    }
+    if (!proctor.ready || busy) return
     setBusy(true)
     setError("")
     try {
       await enterExamFullscreen()
-      const { response, body } = await verifyStudentAccess(examId, "start")
+      credentials.current.clientId ||= crypto.randomUUID()
+      const { response, body } = await verifyStudentAccess(examId, "start", credentials.current.clientId)
+      if (body.serverTime) {
+        serverOffset.current = body.serverTime - Date.now()
+        setNow(body.serverTime)
+      }
       if (body.gate === "early") {
         exitExamFullscreen()
         setGate("early")
-        if (body.startTime)
-          setExam((current) => current || createExamPreview(examId, body))
+        setExam(createExamPreview(examId, body))
         return
       }
       if (body.gate === "closed") {
         exitExamFullscreen()
         setGate("closed")
         setScreen("gate")
-        setError("This examination has closed. Contact your invigilator.")
+        setError(body.error || "This examination has closed.")
         return
       }
-      if (!response.ok)
-        throw new Error(body.error || "Unable to start this exam.")
-      if (!document.fullscreenElement)
-        throw new Error("Stay in fullscreen mode to start the exam. Press Start exam again.")
+      if (!response.ok) throw new Error(body.error || "Unable to start this exam.")
       setExam(body.exam)
       setGate("")
-      autoSubmitTriggeredRef.current = false
-      setAutoSubmitReason("")
+      credentials.current.attemptId = body.attemptId
+      revision.current = body.revision || 0
+      clipboardBlocks.current = body.clipboardBlocks || 0
+      latestAnswers.current = body.answers || {}
+      setAnswers(latestAnswers.current)
+      setPhotoAnswers(body.photos || {})
+      if (body.uploadUntil) {
+        openUpload(body.uploadUntil, body.serverTime)
+        return
+      }
       proctor.reset()
       setProctorOn(true)
-      const allotted = Number(body.exam.durationMinutes || 60) * 60
-      setRemaining(allotted)
-      deadlineAt.current = body.deadlineAt
-        ? Date.parse(body.deadlineAt)
-        : Math.min(Date.now() + allotted * 1000, Date.parse(body.exam.endTime))
-      setScreen("paper1")
+      writingEnds.current = Date.parse(body.deadlineAt)
+      const duration = writingEnds.current - body.serverTime
+      deadlineAt.current = performance.now() + duration
+      setRemaining(Math.max(0, Math.ceil(duration / 1000)))
+      setScreen(body.exam.questions.paper1.length ? "paper1" : "paper2")
     } catch (cause) {
       exitExamFullscreen()
       setError(
@@ -578,67 +601,63 @@ export default function StudentExam({ examId }: { examId: string }) {
     }
   }
 
-  async function submit(
-    event?: FormEvent,
-    automatic = false,
-    automaticReason = "",
-  ) {
-    event?.preventDefault()
-    if (!exam || (busy && !automatic) || screen === "submitted") return
-    if (automatic) {
-      setAutoSubmitReason(automaticReason)
-      setError("")
-    } else {
-      setAutoSubmitReason("")
-    }
-    if (
-      !automatic &&
-      screen !== "upload" &&
-      (exam.photoUploadWindowMinutes || 0) > 0 &&
-      exam.questions.paper2.some((question) => question.allowPhotoUpload)
-    ) {
-      setBusy(true)
-      setError("")
-      try {
-        const response = await fetch(`/api/student/exams/${examId}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "open-photo-upload",
-          }),
-        })
-        const body = await response.json()
-        if (!response.ok) throw new Error(body.error || "Could not open the photo upload window.")
-        if (autoSubmitTriggeredRef.current) return
-        photoUploadDeadlineAt.current = Date.parse(body.closesAt)
-        setUploadSeconds(Math.max(0, Math.ceil((photoUploadDeadlineAt.current - Date.now()) / 1000)))
-        setProctorOn(false)
-        setScreen("upload")
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Could not open the photo upload window.")
-      } finally {
-        setBusy(false)
-      }
-      return
-    }
+  function openUpload(until: string, serverTime: number) {
+    uploadEnds.current = Date.parse(until)
+    photoUploadDeadlineAt.current = performance.now() + uploadEnds.current - serverTime
+    setUploadSeconds(Math.max(0, Math.ceil((uploadEnds.current - serverTime) / 1000)))
+    setProctorOn(false)
+    setScreen("upload")
+    setClosing(null)
+    setSaveState("Saved")
+    window.scrollTo(0, 0)
+    exitExamFullscreen()
+  }
+
+  const needsPhotos = Boolean(exam?.photoUploadWindowMinutes && exam.questions.paper2.some((q) => q.allowPhotoUpload))
+
+  async function submit(reason: SubmissionReason) {
+    if (!exam || finalizing.current || sessionError || screen === "submitted") return
+    finalizing.current = true
+    const openPhotos = reason === "timeout" && needsPhotos && !uploading
+    const exiting = ["leave", "hidden", "fullscreen"].includes(reason)
+    setClosing(reason)
     setBusy(true)
     setError("")
     setProctorOn(false)
     try {
+      const payload = {
+        ...credentials.current, action: openPhotos ? "open-photo-upload" : "submit", reason,
+        revision: ++revision.current, clipboardBlocks: clipboardBlocks.current,
+        cameraInterrupted: cameraInterrupted.current,
+        answers: uploading || openPhotos ? undefined : latestAnswers.current,
+      }
+      // Browsers limit the size of keepalive requests. Long essays already have
+      // server drafts, so still send the exit notification when the body is large.
+      if (exiting && new Blob([JSON.stringify(payload)]).size > 60_000) payload.answers = undefined
       const response = await fetch(`/api/student/exams/${examId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        keepalive: automatic,
-        body: JSON.stringify({
-          action: "submit",
-          answers,
-          photoAnswers,
-        }),
+        keepalive: exiting,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60_000),
       })
       const body = await response.json()
-      if (!response.ok)
-        throw new Error(body.error || "Could not submit your answers.")
+      if (!response.ok) {
+        if ([401, 403, 409].includes(response.status) && !openPhotos) {
+          setSessionError(body.error || "Return to the student portal to check this attempt.")
+          exitExamFullscreen()
+          return
+        }
+        throw new Error(body.error || "Could not confirm your submission.")
+      }
+      if (openPhotos && body.closesAt) {
+        openUpload(body.closesAt, body.serverTime)
+        return
+      }
+      if (!body.attempt) throw new Error("Submission could not be confirmed. Please retry.")
       setAttempt(body.attempt)
+      const endedBy: SubmissionReason = body.attempt.endedBy || reason
+      setAutoSubmitReason(endedBy === "manual" ? "" : submissionReasons[endedBy])
       setAttemptSummary({
         attemptsUsed: body.attemptsUsed,
         maxAttempts: body.maxAttempts,
@@ -647,38 +666,61 @@ export default function StudentExam({ examId }: { examId: string }) {
       })
       setPaper2Pending(body.paper2Pending)
       setScreen("submitted")
-      sessionStorage.removeItem(answerKey)
       exitExamFullscreen()
     } catch (cause) {
-      if (automatic) {
-        autoSubmitTriggeredRef.current = false
-        setAutoSubmitReason("")
-        setProctorOn(true)
-      }
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not submit your answers.",
-      )
+      setError(cause instanceof Error ? cause.message : "Check your connection and try again.")
     } finally {
       setBusy(false)
+      finalizing.current = false
     }
   }
 
-  autoSubmitRef.current = (reason) => {
-    void submit(undefined, true, reason)
+  finishRef.current = (reason) => {
+    if (!closing && !sessionError) void submit(reason)
   }
 
-  const setAnswer = (id: string, value: string) =>
-    setAnswers((current) => ({ ...current, [id]: value }))
+  async function savePhoto(questionId: string, file: File | null) {
+    if (finalizing.current || photoBusyQuestion) return
+    setPhotoBusyQuestion(questionId)
+    setError("")
+    try {
+      const photo = file ? await compressHandwrittenPhoto(file) : null
+      const response = await fetch(`/api/student/exams/${examId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...credentials.current, action: "photo", questionId, photo }),
+        signal: AbortSignal.timeout(30_000),
+      })
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.error || "Photo could not be saved. Please retry.")
+      setPhotoAnswers((current) => {
+        const next = { ...current }
+        if (photo) next[questionId] = photo
+        else delete next[questionId]
+        return next
+      })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save the photo.")
+    } finally {
+      setPhotoBusyQuestion("")
+    }
+  }
+
+  function setAnswer(id: string, value: string) {
+    if (finalizing.current || performance.now() >= deadlineAt.current) return
+    const next = { ...latestAnswers.current, [id]: value }
+    if (Object.values(next).reduce((n, text) => n + text.length, 0) > 200_000) {
+      setError("The total answer length is limited to 200,000 characters.")
+      return
+    }
+    latestAnswers.current = next
+    setSaveState("Saving…")
+    setAnswers(next)
+  }
 
   const totalQuestionCount =
     (exam?.questions.paper1.length || 0) + (exam?.questions.paper2.length || 0)
-  const answeredQuestionCount = exam
-    ? [...exam.questions.paper1, ...exam.questions.paper2].filter(
-        (question) => answers[question.id]?.trim(),
-      ).length
-    : 0
+  const answeredQuestionCount = exam ? answeredCount(exam.questions, answers) : 0
   const answerProgress =
     totalQuestionCount > 0
       ? Math.round((answeredQuestionCount / totalQuestionCount) * 100)
@@ -702,7 +744,8 @@ export default function StudentExam({ examId }: { examId: string }) {
       attempt.theoryMax === undefined &&
       exam?.questions.paper2.length,
   )
-  const examClosed = Boolean(exam && Date.now() > Date.parse(exam.endTime))
+  const releaseTime = exam?.answersAvailableAt || exam?.endTime
+  const examClosed = Boolean(releaseTime && now >= Date.parse(releaseTime))
 
   async function viewAnswerKey() {
     setAnswerKeyLoading(true)
@@ -735,22 +778,43 @@ export default function StudentExam({ examId }: { examId: string }) {
   if (identityError)
     return <main className="student-page"><div className="student-gate"><Brand /><span className="eyebrow">STUDENT ACCOUNT</span><h1>Sign-in required</h1><p>{identityError}</p><a className="primary-button" href={`/student?next=${encodeURIComponent(`/exam/${examId}`)}`}>Return to student sign-in</a></div></main>
 
+  if (sessionError || (closing && screen !== "submitted")) {
+    const photos = closing === "timeout" && needsPhotos
+    return (
+      <main className="student-page">
+        <section className="student-gate" role="status">
+          <span className="student-gate-icon">
+            <UiIcon name={sessionError || error ? "attention" : photos ? "camera" : "send"} size={24} />
+          </span>
+          <h1>{sessionError ? "Check your attempt" : busy
+            ? photos ? "Opening photo upload" : "Submitting your exam"
+            : "Waiting for confirmation"}</h1>
+          <p>{sessionError || error || "Keep this page open while the server confirms your saved work."}</p>
+          {sessionError ? <a className="primary-button" href="/student?view=history">Go to history</a>
+            : !busy && closing && <button className="primary-button" onClick={() => void submit(closing)}>
+              <UiIcon name="retry" /> Try again
+            </button>}
+        </section>
+      </main>
+    )
+  }
+
   if (screen === "submitted")
     return (
       <main className="student-page">
         <section className="student-result">
-          <span className="result-check">✓</span>
+          <span className="result-check"><UiIcon name="check" size={32} /></span>
           <span className="eyebrow">SUBMISSION RECEIVED</span>
           <h1>Exam submitted</h1>
           <p>
             {autoSubmitReason
-              ? `Your exam was automatically submitted because ${autoSubmitReason.toLowerCase()}. Your teacher will review the result.`
+              ? `Your exam was submitted automatically (${autoSubmitReason.toLowerCase()}). Your teacher will review the result.`
               : "Your responses have been saved. AI marking is provisional and your teacher will review the result."}
           </p>
           {attemptSummary && (
             <div className="pending-banner">
               Attempt {attemptSummary.attemptsUsed} of {attemptSummary.maxAttempts} submitted.
-              {attemptSummary.canRetry
+              {attemptSummary.canRetry && exam && now < Date.parse(exam.endTime)
                 ? ` You have ${attemptSummary.attemptsRemaining} ${attemptSummary.attemptsRemaining === 1 ? "attempt" : "attempts"} remaining before the exam closes.`
                 : attemptSummary.attemptsRemaining > 0
                   ? ` ${attemptSummary.attemptsRemaining} ${attemptSummary.attemptsRemaining === 1 ? "attempt" : "attempts"} remain, but the exam is closed.`
@@ -796,11 +860,11 @@ export default function StudentExam({ examId }: { examId: string }) {
           )}
           <div className="answer-review-panel">
             <div>
-              <strong>Review correct answers</strong>
+              <strong><UiIcon name={examClosed ? "review" : "lock"} /> Review correct answers</strong>
               <small>
                 {examClosed
                   ? "The examination is closed. You can now review the answer key."
-                  : `Answers unlock when the examination closes at ${new Date(exam?.endTime || "").toLocaleString()}.`}
+                  : `Answers unlock after all writing and upload windows close at ${new Date(releaseTime || "").toLocaleString()}.`}
               </small>
             </div>
             <button
@@ -821,16 +885,16 @@ export default function StudentExam({ examId }: { examId: string }) {
                 return (
                   <article key={question.id}>
                     <small>QUESTION {index + 1}</small>
-                    <strong>{question.stem}</strong>
-                    <span>Correct answer: {correct?.label}. {correct?.text}</span>
+                    <strong><ExamText text={question.stem} /></strong>
+                    <span>Correct answer · {correct?.label}. <ExamText text={correct?.text || ""} /></span>
                   </article>
                 )
               })}
               {answerKeyData.paper2.map((question, index) => (
                 <article key={question.id}>
                   <small>THEORY {index + 1}</small>
-                  <strong>{question.prompt}</strong>
-                  <span>Model answer: {question.expectedAnswer || "See the marking guide."}</span>
+                  <strong><ExamText text={question.prompt} /></strong>
+                  <span>Model answer · <ExamText text={question.expectedAnswer || "See the marking guide."} /></span>
                 </article>
               ))}
             </div>
@@ -838,12 +902,12 @@ export default function StudentExam({ examId }: { examId: string }) {
           <small className="receipt-id">
             SUBMISSION ID · {attempt?.id.slice(0, 8).toUpperCase()}
           </small>
-          {attemptSummary?.canRetry && (
+          {attemptSummary?.canRetry && exam && now < Date.parse(exam.endTime) && (
             <a className="primary-button" href={`/exam/${examId}`}>
-              Retry exam · {attemptSummary.attemptsRemaining} left
+              <UiIcon name="retry" /> Retry exam · {attemptSummary.attemptsRemaining} left
             </a>
           )}
-          <a className="primary-button" href="/student?view=history">View attempt history</a>
+          <a className="primary-button" href="/student?view=history"><UiIcon name="history" /> View attempt history</a>
         </section>
       </main>
     )
@@ -878,8 +942,7 @@ export default function StudentExam({ examId }: { examId: string }) {
               </div>
             )}
             <p>
-              Check your camera and review these guidelines. The exam timer
-              starts only after you press “Start exam”.
+              The timer starts when you first start this attempt. If you reconnect, your original deadline still applies.
             </p>
           </div>
 
@@ -888,7 +951,7 @@ export default function StudentExam({ examId }: { examId: string }) {
               <div className="preflight-video-shell">
                 <video ref={proctor.videoRef} autoPlay muted playsInline />
                 <span className="preflight-live">
-                  <i /> LIVE CAMERA CHECK
+                  <UiIcon name="camera" /> LIVE CAMERA CHECK
                 </span>
               </div>
               <div
@@ -912,23 +975,23 @@ export default function StudentExam({ examId }: { examId: string }) {
                 </div>
               )}
               <p className="preflight-privacy">
-                Camera frames are checked on this device and are not uploaded.
+                <UiIcon name="shield" /> Your camera preview stays on this device. Only answer photos you choose are uploaded.
               </p>
             </section>
 
             <section className="preflight-guidelines">
-              <span className="eyebrow">CAMERA GUIDANCE</span>
-              <h2>Keep the camera available</h2>
-              <ol>
-                <li>Allow camera access and keep the preview available during the exam.</li>
-                <li>Sit in a comfortable position with ordinary room lighting.</li>
-                <li>Small movements, looking down to write, glasses, and changes in lighting are okay.</li>
-              </ol>
+              <span className="eyebrow">EXAM RULES</span>
+              <h2>Before you start</h2>
+              <div className="exam-rules">
+                <p><UiIcon name="full" /><span><strong>Stay in fullscreen.</strong> Switching tabs or apps, exiting fullscreen, refreshing or leaving the page submits your work during writing.</span></p>
+                <p><UiIcon name="pasteBlocked" /><span><strong>Write your own answers.</strong> Copying, pasting, dragging text and printing are blocked.</span></p>
+                <p><UiIcon name="saved" /><span><strong>Watch the save indicator.</strong> Only work received before time runs out counts. If disconnected, reconnect on this page.</span></p>
+                {!!exam?.photoUploadWindowMinutes && <p><UiIcon name="camera" /><span><strong>Handwritten answers.</strong> Write during the exam. After writing ends, you have {exam.photoUploadWindowMinutes} minutes to upload approved photos with camera checks paused.</span></p>}
+              </div>
               <div className="preflight-warning-note">
-                <strong>Face presence only</strong>
-                <p>
-                  The camera only checks whether it detects at least one face. It does not compare identity, direction, or position. Brief detection gaps are ignored. During the exam, if no face is detected for about two seconds, you will hear a reminder beep every few seconds until a face is visible again. Face detection will not lock or submit your exam.
-                </p>
+                <strong><UiIcon name="scan" /> Face presence reminder</strong>
+                <p>Move naturally and look down to write. If no face is visible for about two seconds, a beep repeats until a face is visible. This never locks or submits your exam.</p>
+                <p>Your teacher can see camera interruptions, blocked clipboard actions, session changes and how the exam ended.</p>
               </div>
               <div className="preflight-candidate">
                 <span>
@@ -975,14 +1038,14 @@ export default function StudentExam({ examId }: { examId: string }) {
                     ? "Waiting for exam to open"
                     : !proctor.ready
                       ? "Starting camera check…"
-                      : "Start exam →"}
+                      : "Start exam"} <UiIcon name="next" />
               </button>
               <button
                 className="waiting-edit"
                 type="button"
                 onClick={() => window.location.assign("/student")}
               >
-                Back to student dashboard
+                <UiIcon name="back" /> Back to student dashboard
               </button>
             </div>
           </div>
@@ -998,10 +1061,7 @@ export default function StudentExam({ examId }: { examId: string }) {
         <section className="student-gate">
           <Brand />
           <span className="student-gate-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="5" y="10" width="14" height="11" rx="2" />
-              <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
-            </svg>
+            <UiIcon name="lock" size={24} />
           </span>
           <span className="eyebrow">ASSIGNED EXAM ACCESS</span>
           <h1>Ready to begin?</h1>
@@ -1011,7 +1071,7 @@ export default function StudentExam({ examId }: { examId: string }) {
           </p>
           {gate === "early" && (
             <div className="schedule-banner">
-              <span>◷</span>
+              <span><UiIcon name="clock" /></span>
               <div>
                 <strong>Exam has not started yet</strong>
                 <small>
@@ -1022,12 +1082,7 @@ export default function StudentExam({ examId }: { examId: string }) {
               </div>
             </div>
           )}
-          {gate === "closed" && (
-            <div className="inline-error">
-              This examination is closed. Contact your invigilator if you
-              believe this is an error.
-            </div>
-          )}
+          {gate === "closed" && <a className="secondary-button" href="/student?view=history"><UiIcon name="history" /> View history</a>}
           <form onSubmit={enter} className="gate-form">
             <div className="preflight-candidate account-candidate">
               <span>{candidateName.trim().slice(0, 1).toUpperCase() || "S"}</span>
@@ -1038,7 +1093,7 @@ export default function StudentExam({ examId }: { examId: string }) {
               className="primary-button wide"
               disabled={busy || !studentProfile}
             >
-              {busy ? "Checking assigned exam…" : "Continue to camera check →"}
+              {busy ? "Checking assigned exam…" : "Continue to camera check"} <UiIcon name="next" />
             </button>
           </form>
           <div className="privacy-note">
@@ -1068,68 +1123,57 @@ export default function StudentExam({ examId }: { examId: string }) {
           <span className="eyebrow">HANDWRITTEN ANSWER UPLOAD</span>
           <h1>Photograph your written work</h1>
           <p>
-            Your timed writing period is over. Camera checks are paused while you photograph and upload the approved answers. Submit before the upload timer ends.
+            Your timed writing period is over. Camera checks are paused while you photograph and upload the approved answers. Each photo must finish uploading before the timer ends. Saved photos are submitted automatically at the deadline.
           </p>
           <div className="upload-countdown">
             <span>UPLOAD WINDOW REMAINING</span>
             <strong>{formatClock(uploadSeconds)}</strong>
           </div>
-          <form ref={formRef} onSubmit={submit} className="photo-upload-list">
+          <form onSubmit={(event) => { event.preventDefault(); void submit("manual") }} className="photo-upload-list">
             {photoQuestions.map((question, index) => (
               <article className="photo-upload-question" key={question.id}>
                 <div>
-                  <span className="eyebrow">QUESTION {index + 1} · {question.marks} MARKS</span>
-                  <h2>{question.prompt}</h2>
+                  <span className="eyebrow">QUESTION {question.label || exam.questions.paper2.indexOf(question) + 1} · {question.marks} MARKS</span>
+                  <h2><ExamText text={question.prompt} /></h2>
                 </div>
                 {photoAnswers[question.id] ? (
                   <div className="photo-preview-wrap">
+                    <strong><UiIcon name="saved" /> Photo saved</strong>
                     <img src={photoAnswers[question.id]} alt={`Handwritten answer for question ${index + 1}`} />
                     <button
                       type="button"
                       className="secondary-button"
-                      disabled={uploadSeconds <= 0 || busy}
-                      onClick={() => setPhotoAnswers((current) => {
-                        const next = { ...current }
-                        delete next[question.id]
-                        return next
-                      })}
+                      disabled={uploadSeconds <= 0 || busy || Boolean(photoBusyQuestion)}
+                      onClick={() => void savePhoto(question.id, null)}
                     >
-                      Remove photo
+                      <UiIcon name="delete" /> Remove photo
                     </button>
                   </div>
                 ) : (
                   <label className="photo-picker">
-                    <strong>{photoBusyQuestion === question.id ? "Preparing photo…" : "Take or choose a photo"}</strong>
+                    <strong><UiIcon name="camera" /> {photoBusyQuestion === question.id ? "Uploading photo…" : "Take or choose a photo"}</strong>
                     <small>Keep the whole page in focus and make sure your writing is readable.</small>
                     <input
                       type="file"
                       accept="image/*"
                       capture="environment"
                       disabled={uploadSeconds <= 0 || busy || Boolean(photoBusyQuestion)}
-                      onChange={async (event) => {
+                      onChange={(event) => {
                         const file = event.currentTarget.files?.[0]
                         event.currentTarget.value = ""
-                        if (!file) return
-                        setPhotoBusyQuestion(question.id)
-                        setError("")
-                        try {
-                          const image = await compressHandwrittenPhoto(file)
-                          setPhotoAnswers((current) => ({ ...current, [question.id]: image }))
-                        } catch (cause) {
-                          setError(cause instanceof Error ? cause.message : "Could not prepare that image.")
-                        } finally {
-                          setPhotoBusyQuestion("")
-                        }
+                        if (file) void savePhoto(question.id, file)
                       }}
                     />
                   </label>
                 )}
               </article>
             ))}
-            <div className="upload-camera-note">Camera supervision is paused only for this upload window. Your typed answers remain saved.</div>
+            <div className="upload-camera-note" role="status">
+              {saveState === "Reconnecting…" ? "Connection lost. Reconnect before the upload timer ends." : "Your typed answers are locked. Check that each photo says “Photo saved” before submitting."}
+            </div>
             {error && <div className="inline-error" role="alert">{error}</div>}
             <button className="primary-button wide" type="submit" disabled={busy || Boolean(photoBusyQuestion)}>
-              {busy ? "Submitting and marking…" : "Submit answers for AI marking"}
+              <UiIcon name="send" /> {busy ? "Submitting and marking…" : "Submit answers for AI marking"}
             </button>
           </form>
         </section>
@@ -1149,29 +1193,27 @@ export default function StudentExam({ examId }: { examId: string }) {
         <div className="student-mobile-face-alert">
           <span className="student-mobile-face-preview">
             <video ref={proctor.headerVideoRef} autoPlay muted playsInline />
-            <i className={proctor.missingFace ? "is-alert" : ""} />
+            <i className={proctor.error || proctor.missingFace ? "is-alert" : ""} />
           </span>
           <span className="student-mobile-face-label">
-            {proctor.missingFace
+            {proctor.error ? "Camera interrupted" : proctor.missingFace
               ? "Face not visible"
               : "Face check"}
           </span>
           <span
             className={
-              proctor.missingFace
+              proctor.error || proctor.missingFace
                 ? "student-mobile-notification is-alert"
                 : "student-mobile-notification"
             }
             role="img"
             aria-label={
-              proctor.missingFace
+              proctor.error ? "Camera interrupted" : proctor.missingFace
                 ? "No face detected. A reminder beep is sounding."
                 : "Face detection is monitoring face presence."
             }
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
-            </svg>
+            <UiIcon name={proctor.error ? "cameraOff" : proctor.missingFace ? "alert" : "bell"} />
             {proctor.missingFace && (
               <b aria-hidden="true">!</b>
             )}
@@ -1182,15 +1224,17 @@ export default function StudentExam({ examId }: { examId: string }) {
           <small>{exam.subject} · WASSCE Standard</small>
         </div>
         <div className={remaining < 300 ? "exam-clock urgent" : "exam-clock"}>
-          <span>TIME REMAINING</span>
+          <span><UiIcon name="timer" /> TIME REMAINING</span>
           <strong>{formatClock(remaining)}</strong>
         </div>
-        <span className="proctor-badge proctor-active">
-          {proctor.active ? "Camera checks on" : "Starting camera checks"}
+        <span className={proctor.error ? "proctor-badge camera-warning" : "proctor-badge proctor-active"}>
+          <UiIcon name={proctor.error ? "cameraOff" : "scan"} /> {proctor.error ? "Camera interrupted" : proctor.active ? "Camera checks on" : "Starting camera checks"}
         </span>
       </header>
       <div className="student-progress">
-        <span>EXAMINATION IN PROGRESS</span>
+        <span role="status" className={saveState === "Reconnecting…" ? "save-offline" : "save-state"}>
+          <UiIcon name={saveState === "Saved" ? "saved" : saveState === "Saving…" ? "clock" : "offline"} /> {saveState}
+        </span>
         <div
           role="progressbar"
           aria-label="Exam questions answered"
@@ -1209,8 +1253,12 @@ export default function StudentExam({ examId }: { examId: string }) {
           questions answered
         </small>
       </div>
-      <form ref={formRef} className="exam-workspace" onSubmit={submit}>
+      <div className="exam-workspace">
         <section className="question-area">
+          {proctor.error && <div className="camera-retry" role="alert">
+            <span><UiIcon name="cameraOff" /> Camera interrupted. You can keep writing.</span>
+            <button type="button" onClick={proctor.retry}><UiIcon name="retry" /> Retry camera</button>
+          </div>}
           <div className="question-list">
             {screen === "paper1"
               ? (questions as ObjectiveQuestion[]).map((question, index) => (
@@ -1242,7 +1290,7 @@ export default function StudentExam({ examId }: { examId: string }) {
                           />
                           <b>{option.label}</b>
                           <span><ExamText text={option.text} /></span>
-                          {answers[question.id] === option.id && <i>✓</i>}
+                          {answers[question.id] === option.id && <i><UiIcon name="tick" /></i>}
                         </label>
                       ))}
                     </div>
@@ -1268,10 +1316,11 @@ export default function StudentExam({ examId }: { examId: string }) {
           </div>
           <footer className="exam-submit-bar">
             <span>
-              <i /> Answers are saved as you work in this session
+              <UiIcon name="shield" /> {saveState === "Reconnecting…" ? "Connection lost. Keep this page open." : "Fullscreen exam · " + candidateNumber}
             </span>
             {screen === "paper1" && exam.questions.paper2.length > 0 ? (
               <button
+                key="continue"
                 type="button"
                 className="primary-button"
                 disabled={busy}
@@ -1283,11 +1332,15 @@ export default function StudentExam({ examId }: { examId: string }) {
                   window.scrollTo(0, 0)
                 }}
               >
-                Paper 2 · Continue →
+                Paper 2 · Continue <UiIcon name="next" />
+              </button>
+            ) : needsPhotos ? (
+              <button type="button" className="primary-button" disabled>
+                <UiIcon name="camera" /> Photo upload in {formatClock(remaining)}
               </button>
             ) : (
-              <button type="submit" className="primary-button" disabled={busy}>
-                {busy ? "Submitting…" : "Submit examination →"}
+              <button key="submit" type="button" className="primary-button" disabled={busy} onClick={() => void submit("manual")}>
+                Submit examination <UiIcon name="send" />
               </button>
             )}
           </footer>
@@ -1305,9 +1358,7 @@ export default function StudentExam({ examId }: { examId: string }) {
                 <button
                   type="button"
                   className={
-                    answers[question.id] ||
-                    ("parts" in question &&
-                      question.parts?.some((part) => answers[part.id]))
+                    hasAnswer(question, answers)
                       ? "answered"
                       : ""
                   }
@@ -1365,7 +1416,7 @@ export default function StudentExam({ examId }: { examId: string }) {
             </div>
           )}
         </aside>
-      </form>
+      </div>
     </main>
   )
 }

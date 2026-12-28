@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { isTeacherRequest } from "../../../server/auth"
 import { hashStudentPassword } from "../../../server/studentAuth"
-import { getExam, listExams, replaceExams } from "../../../server/examStore"
+import { getExam, updateExams } from "../../../server/examStore"
 import { getStudentStore, normalizeStudentNumber, publicStudent, updateStudentStore } from "../../../server/studentStore"
 
 type MutationBody = {
@@ -49,21 +49,22 @@ export async function POST(request: NextRequest) {
       const identifiers = new Set(
         [studentToDelete.studentNumber, studentToDelete.waecCandidateNumber || ""].filter(Boolean),
       )
-      const exams = await listExams()
-      let attemptsRemoved = 0
-      for (const exam of exams) {
-        const before = exam.attempts.length
-        exam.attempts = exam.attempts.filter((attempt) =>
-          attempt.studentId !== studentToDelete.id &&
-          (Boolean(attempt.studentId) || !identifiers.has(attempt.candidateNumber)),
-        )
-        attemptsRemoved += before - exam.attempts.length
-        for (const key of [studentToDelete.id, ...identifiers]) {
-          delete exam.candidateStartTimes?.[key]
-          delete exam.photoUploadWindows?.[key]
+      const attemptsRemoved = await updateExams((exams) => {
+        let count = 0
+        for (const exam of exams) {
+          const before = exam.attempts.length
+          exam.attempts = exam.attempts.filter((attempt) =>
+            attempt.studentId !== studentToDelete.id &&
+            (Boolean(attempt.studentId) || !identifiers.has(attempt.candidateNumber)),
+          )
+          count += before - exam.attempts.length
+          for (const key of [studentToDelete.id, ...identifiers]) {
+            delete exam.candidateStartTimes?.[key]
+            delete exam.photoUploadWindows?.[key]
+          }
         }
-      }
-      await replaceExams(exams)
+        return count
+      })
       await updateStudentStore((store) => {
         store.students = store.students.filter((student) => student.id !== body.studentId)
         store.sessions = store.sessions.filter((session) => session.studentId !== body.studentId)

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
-import { gradeTheoryAnswers } from "../../../../../../../server/groq"
-import { getExam, saveExam } from "../../../../../../../server/examStore"
+import { gradeAttempt } from "../../../../../../../server/gradeAttempt"
+import { getExam } from "../../../../../../../server/examStore"
 import { isTeacherRequest } from "../../../../../../../server/auth"
 
 export async function POST(
@@ -24,26 +24,8 @@ export async function POST(
     return NextResponse.json({ attempt })
 
   try {
-    const grades = await gradeTheoryAnswers(
-      exam.questions.paper2,
-      attempt.answers,
-      attempt.photoAnswers || {},
-    )
-    if (!Array.isArray(grades) || grades.length !== exam.questions.paper2.length)
-      throw new Error("The AI grader returned an incomplete theory result.")
-
-    attempt.theoryScore = grades.reduce(
-      (total, grade) => total + grade.awardedMarks,
-      0,
-    )
-    attempt.theoryMax = grades.reduce(
-      (total, grade) => total + grade.maxMarks,
-      0,
-    )
-    attempt.theoryReport = grades
-    attempt.status = "graded"
-    await saveExam(exam)
-    return NextResponse.json({ attempt: { ...attempt, photoAnswers: undefined } })
+    const graded = await gradeAttempt(exam, attempt)
+    return NextResponse.json({ attempt: { ...graded, photoAnswers: undefined } })
   } catch (error) {
     return NextResponse.json(
       {

@@ -47,12 +47,23 @@ async function ensureSchema(sql: Sql) {
   await schemaReady
 }
 
+const initialized = new WeakMap<Sql, Set<string>>()
+
 async function getOrCreateDocument<T>(sql: Sql, key: string, fallback: T) {
-  await sql`
-    INSERT INTO ${sql.unsafe(tableName)} (document_key, payload)
-    VALUES (${key}, ${JSON.stringify(fallback)}::jsonb)
-    ON CONFLICT (document_key) DO NOTHING
-  `
+  // Avoid an extra INSERT round trip for each save on a known document.
+  let known = initialized.get(sql)
+  if (!known) {
+    known = new Set()
+    initialized.set(sql, known)
+  }
+  if (!known.has(key)) {
+    await sql`
+      INSERT INTO ${sql.unsafe(tableName)} (document_key, payload)
+      VALUES (${key}, ${JSON.stringify(fallback)}::jsonb)
+      ON CONFLICT (document_key) DO NOTHING
+    `
+    known.add(key)
+  }
   const rows = await sql`
     SELECT payload, revision
     FROM ${sql.unsafe(tableName)}
@@ -61,6 +72,39 @@ async function getOrCreateDocument<T>(sql: Sql, key: string, fallback: T) {
   const row = rows[0] as VersionedDocument<T> | undefined
   if (!row) throw new Error(`Persistent document "${key}" could not be loaded.`)
   return row
+}
+
+// Reserve a sign-in attempt atomically across Vercel instances. Keep only
+// digests of the account and network address. Local development uses memory.
+const localLimits = new Map<string, { count: number; until: number }>()
+let loginSchema: Promise<void> | undefined
+export async function reserveLogin(key: string) {
+  const sql = databaseClient()
+  if (!sql) {
+    const now = Date.now()
+    for (const [id, entry] of localLimits) if (entry.until <= now) localLimits.delete(id)
+    const entry = localLimits.get(key) ?? { count: 0, until: now + 60_000 }
+    localLimits.set(key, entry)
+    return ++entry.count <= 8
+  }
+  loginSchema ??= sql`
+    CREATE TABLE IF NOT EXISTS exam_login_windows (
+      key_hash text PRIMARY KEY, tries integer NOT NULL, until_at timestamptz NOT NULL
+    )
+  `.then(() => undefined).catch((error) => { loginSchema = undefined; throw error })
+  await loginSchema
+  const rows = await sql`
+    WITH expired AS (
+      DELETE FROM exam_login_windows WHERE until_at <= now() AND key_hash <> ${key}
+    )
+    INSERT INTO exam_login_windows AS w (key_hash, tries, until_at)
+    VALUES (${key}, 1, now() + interval '1 minute')
+    ON CONFLICT (key_hash) DO UPDATE SET
+      tries = CASE WHEN w.until_at <= now() THEN 1 ELSE w.tries + 1 END,
+      until_at = CASE WHEN w.until_at <= now() THEN EXCLUDED.until_at ELSE w.until_at END
+    RETURNING tries
+  `
+  return Number(rows[0]?.tries) <= 8
 }
 
 export async function readPortalDocument<T>(

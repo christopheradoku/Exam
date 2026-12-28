@@ -1,11 +1,15 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { after } from "next/server"
 import path from "node:path"
 import type { PortalExam } from "../src/lib/portalTypes"
 import { readPortalDocument, updatePortalDocument } from "./portalDocumentStore"
+import { settleExpired } from "./examAttempts"
 
 const dataDir = path.join(process.cwd(), "data")
 const dataFile = path.join(dataDir, "exams.json")
-let writeChain: Promise<void> = Promise.resolve()
+// Next may load the same store in different route bundles in local development.
+const localQueue = globalThis as typeof globalThis & { examWrites?: Promise<void> }
 
 async function readLocalExams(): Promise<PortalExam[]> {
   try {
@@ -18,48 +22,54 @@ async function readLocalExams(): Promise<PortalExam[]> {
 
 async function writeLocalExams(exams: PortalExam[]) {
   await mkdir(dataDir, { recursive: true })
-  const temporary = `${dataFile}.${process.pid}.tmp`
+  const temporary = `${dataFile}.${randomUUID()}.tmp`
   await writeFile(temporary, JSON.stringify(exams, null, 2), "utf8")
   await rename(temporary, dataFile)
 }
 
 async function updateLocalExams<T>(update: (exams: PortalExam[]) => T | Promise<T>) {
-  const operation = writeChain.then(async () => {
+  const operation = (localQueue.examWrites ?? Promise.resolve()).then(async () => {
     const exams = await readLocalExams()
     const result = await update(exams)
     await writeLocalExams(exams)
     return result
   })
-  writeChain = operation.then(() => undefined, () => undefined)
+  localQueue.examWrites = operation.then(() => undefined, () => undefined)
   return operation
 }
 
 export async function listExams(): Promise<PortalExam[]> {
-  return readPortalDocument("exams", [], readLocalExams)
+  const exams = await readPortalDocument<PortalExam[]>("exams", [], readLocalExams)
+  const now = Date.now()
+  if (!exams.some((exam) => settleExpired(exam, now, false))) return exams
+  const { current, pending } = await updateExams((current) => {
+    // Only the writer that actually settles these attempts schedules grading.
+    const pending = current.flatMap((exam) => {
+      const count = exam.attempts.length
+      settleExpired(exam, now, true)
+      return exam.questions.paper2.length
+        ? exam.attempts.slice(count).map((attempt) => ({ exam, attempt })) : []
+    })
+    return { current, pending }
+  })
+  if (pending.length) after(async () => {
+    const { gradeAttempt } = await import("./gradeAttempt")
+    for (const { exam, attempt } of pending) {
+      // If the provider is unavailable the saved attempt stays in the teacher's queue.
+      await gradeAttempt(exam, attempt).catch(() => undefined)
+    }
+  })
+  return current
 }
 
 export async function getExam(id: string): Promise<PortalExam | undefined> {
   return (await listExams()).find((exam) => exam.id === id)
 }
 
-export async function saveExam(exam: PortalExam): Promise<void> {
-  await updatePortalDocument<PortalExam[], void>("exams", [], (exams) => {
-    const index = exams.findIndex((item) => item.id === exam.id)
-    if (index < 0) exams.push(exam)
-    else exams[index] = exam
-  }, () => updateLocalExams((exams) => {
-    const index = exams.findIndex((item) => item.id === exam.id)
-    if (index < 0) exams.push(exam)
-    else exams[index] = exam
-  }))
-}
-
-export async function replaceExams(exams: PortalExam[]): Promise<void> {
-  await updatePortalDocument<PortalExam[], void>("exams", [], (stored) => {
-    stored.length = 0
-    for (const exam of exams) stored.push(exam)
-  }, () => updateLocalExams((stored) => {
-    stored.length = 0
-    for (const exam of exams) stored.push(exam)
-  }))
+// The callback may run again on a Neon revision conflict. Keep network calls
+// (such as theory grading) outside it and always mutate the current document.
+export function updateExams<T>(update: (exams: PortalExam[]) => T) {
+  return updatePortalDocument<PortalExam[], T>(
+    "exams", [], update, () => updateLocalExams(update),
+  )
 }

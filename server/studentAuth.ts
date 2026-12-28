@@ -1,6 +1,5 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto"
 import type { NextRequest } from "next/server"
-import type { StudentProfile } from "../src/lib/studentTypes"
 import { getStudentStore, publicStudent, updateStudentStore } from "./studentStore"
 
 const COOKIE_NAME = "wassce_student_session"
@@ -31,7 +30,7 @@ export function studentSessionCookieOptions(remember: boolean) {
     secure: process.env.NODE_ENV === "production",
     sameSite: "strict" as const,
     path: "/",
-    maxAge: remember ? REMEMBERED_SESSION_SECONDS : NORMAL_SESSION_SECONDS,
+    maxAge: remember ? REMEMBERED_SESSION_SECONDS : undefined,
   }
 }
 
@@ -49,11 +48,13 @@ function tokenHash(token: string) {
   return createHash("sha256").update(token).digest("hex")
 }
 
-export async function createStudentSession(studentId: string, remember: boolean) {
+export async function createStudentSession(studentId: string, remember: boolean, passwordHash: string) {
   const token = randomBytes(32).toString("base64url")
   const seconds = remember ? REMEMBERED_SESSION_SECONDS : NORMAL_SESSION_SECONDS
   const now = new Date()
-  await updateStudentStore((store) => {
+  return updateStudentStore((store) => {
+    const account = store.students.find((item) => item.id === studentId)
+    if (account?.status !== "active" || account.passwordHash !== passwordHash) return null
     store.sessions = store.sessions.filter(
       (session) => Date.parse(session.expiresAt) > now.getTime(),
     )
@@ -64,13 +65,11 @@ export async function createStudentSession(studentId: string, remember: boolean)
       expiresAt: new Date(now.getTime() + seconds * 1000).toISOString(),
       createdAt: now.toISOString(),
     })
+    return token
   })
-  return token
 }
 
-export async function getStudentForRequest(
-  request: NextRequest,
-): Promise<(StudentProfile & { assignedExamIds: string[] }) | null> {
+export async function getStudentSession(request: NextRequest) {
   const token = request.cookies.get(COOKIE_NAME)?.value
   if (!token) return null
   const hash = tokenHash(token)
@@ -81,7 +80,11 @@ export async function getStudentForRequest(
     (item) => item.id === session.studentId && item.status === "active",
   )
   if (!student) return null
-  return publicStudent(student)
+  return { student: publicStudent(student), sessionId: session.id }
+}
+
+export async function getStudentForRequest(request: NextRequest) {
+  return (await getStudentSession(request))?.student ?? null
 }
 
 export async function revokeStudentSession(token: string | undefined) {

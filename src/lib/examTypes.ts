@@ -28,3 +28,12 @@ export type ExamPayload = {
   paper2: TheoryPart[]
 }
 
+export function hasAnswer(question: ObjectiveQuestion | TheoryPart, answers: Record<string, string>): boolean {
+  return !!answers[question.id]?.trim() ||
+    ("parts" in question && !!question.parts?.some((part) => hasAnswer(part, answers)))
+}
+
+export function answeredCount(questions: Omit<ExamPayload, "examId">, answers: Record<string, string>) {
+  return [...questions.paper1, ...questions.paper2].filter((question) => hasAnswer(question, answers)).length
+}
+

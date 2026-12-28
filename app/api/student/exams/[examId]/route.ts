@@ -1,318 +1,260 @@
 import { randomUUID } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
-import { getStudentForRequest } from "../../../../../server/studentAuth"
-import { gradeTheoryAnswers } from "../../../../../server/groq"
-import { getExam, saveExam } from "../../../../../server/examStore"
-import type {
-  ExamAttempt,
-  PortalExam,
-} from "../../../../../src/lib/portalTypes"
-import { defaultGradeBands } from "../../../../../src/lib/portalTypes"
-import type { TheoryPart } from "../../../../../src/lib/examTypes"
+import { getStudentSession } from "../../../../../server/studentAuth"
+import { getExam, updateExams } from "../../../../../server/examStore"
+import { gradeAttempt } from "../../../../../server/gradeAttempt"
+import {
+  answerRelease, finishAttempt, ownsAttempt, studentExam,
+  uploadDeadline, uploadDuration, validateAnswers, writingDeadline,
+  type ActiveAttempt,
+} from "../../../../../server/examAttempts"
+import type { ExamAttempt, PortalExam, SubmissionReason } from "../../../../../src/lib/portalTypes"
+import { answeredCount } from "../../../../../src/lib/examTypes"
 
 type Body = {
-  action?: "enter" | "start" | "heartbeat" | "submit" | "open-photo-upload" | "answer-key"
-  accessCode?: string
-  candidateName?: string
-  candidateNumber?: string
-  answers?: Record<string, string>
-  photoAnswers?: Record<string, string>
-  answeredCount?: number
-  totalQuestionCount?: number
+  action: "enter" | "start" | "heartbeat" | "submit" | "open-photo-upload" | "photo" | "answer-key"
+  attemptId?: string
+  clientId?: string
+  answers?: unknown
+  revision?: number
+  questionId?: string
+  photo?: string | null
+  clipboardBlocks?: number
+  cameraInterrupted?: boolean
+  reason?: SubmissionReason
 }
 
-function safeTheoryQuestion(question: TheoryPart): TheoryPart {
-  const { expectedAnswer: _answer, rubric: _rubric, ...safe } = question
-  return { ...safe, parts: question.parts?.map(safeTheoryQuestion) }
+function failure(error: string, status = 400) {
+  return NextResponse.json({ error }, { status })
 }
 
-function studentSafeExam(exam: PortalExam, questions = exam.questions) {
-  return {
-    id: exam.id,
-    title: exam.title,
-    subject: exam.subject,
-    startTime: exam.startTime,
-    endTime: exam.endTime,
-    durationMinutes: exam.durationMinutes,
-    maxAttempts: exam.maxAttempts,
-    gradeBands: exam.gradeBands ?? defaultGradeBands,
-    photoUploadWindowMinutes: exam.photoUploadWindowMinutes || 0,
-    questions: {
-      paper1: questions.paper1.map(
-        ({ correctOptionId: _answer, ...question }) => question,
-      ),
-      paper2: questions.paper2.map(safeTheoryQuestion),
-    },
-  }
-}
-
-function timeGate(exam: PortalExam) {
-  const now = Date.now()
-  if (now < Date.parse(exam.startTime)) return "early"
-  if (now > Date.parse(exam.endTime)) return "closed"
-  return "open"
-}
-
-function attemptLimit(exam: PortalExam) {
-  return Math.max(1, Math.floor(Number(exam.maxAttempts) || 1))
-}
-
-export async function POST(
-  request: NextRequest,
-  context: { params: Promise<{ examId: string }> },
-) {
-  const { examId } = await context.params
-  const body = (await request.json().catch(() => null)) as Body | null
-  if (!body)
-    return NextResponse.json(
-      { error: "Invalid exam request." },
-      { status: 400 },
-    )
-  if (!body.action || !["enter", "start", "heartbeat", "submit", "open-photo-upload", "answer-key"].includes(body.action))
-    return NextResponse.json({ error: "Unsupported exam action." }, { status: 400 })
-  const student = await getStudentForRequest(request)
-  if (!student)
-    return NextResponse.json({ error: "Sign in to your student account first." }, { status: 401 })
-  const exam = await getExam(examId)
-  if (!exam)
-    return NextResponse.json({ error: "Exam not found." }, { status: 404 })
-  if (!student.assignedExamIds.includes(examId) && !exam.assignedClassIds?.includes(student.classId))
-    return NextResponse.json({ error: "This examination has not been assigned to your account." }, { status: 403 })
-  const belongsToStudent = (attempt: ExamAttempt) =>
-    attempt.studentId === student.id ||
-    (!attempt.studentId &&
-      (attempt.candidateNumber === student.studentNumber ||
-        (!!student.waecCandidateNumber && attempt.candidateNumber === student.waecCandidateNumber)))
-  const candidateNumber = student.waecCandidateNumber || student.studentNumber
-  if (body.action === "answer-key") {
-    if (Date.now() <= Date.parse(exam.endTime))
-      return NextResponse.json({
-        available: false,
-        closesAt: exam.endTime,
-      })
-    if (!exam.attempts.some((attempt) => belongsToStudent(attempt) && (attempt.status === "submitted" || attempt.status === "graded")))
-      return NextResponse.json({ error: "Submit the examination before viewing the answers." }, { status: 403 })
+function gateResponse(exam: PortalExam, used: number, now: number) {
+  if (now < Date.parse(exam.startTime))
+    return NextResponse.json({ ...studentExam(exam), gate: "early", serverTime: now }, { status: 403 })
+  if (now >= Date.parse(exam.endTime) || used >= (exam.maxAttempts ?? 1))
     return NextResponse.json({
-      available: true,
-      paper1: exam.questions.paper1.map((question) => ({
-        id: question.id,
-        stem: question.stem,
-        options: question.options,
-        correctOptionId: question.correctOptionId,
-      })),
-      paper2: exam.questions.paper2.map((question) => ({
-        id: question.id,
-        prompt: question.prompt,
-        expectedAnswer: question.expectedAnswer || "",
-        rubric: question.rubric || [],
-      })),
-    })
-  }
-  if (body.action === "open-photo-upload") {
-    const duration = Math.min(30, Math.max(0, exam.photoUploadWindowMinutes || 0))
-    const allowedIds = new Set(exam.questions.paper2.filter((question) => question.allowPhotoUpload).map((question) => question.id))
-    if (!duration || !allowedIds.size)
-      return NextResponse.json({ error: "This exam has no handwritten photo answers enabled." }, { status: 400 })
-    const key = student.id
-    const examStart = exam.candidateStartTimes?.[key]
-    if (!examStart)
-      return NextResponse.json({ error: "The timed exam has not been started for this candidate." }, { status: 403 })
-    const examDeadline = Date.parse(examStart.deadlineAt)
-    if (Date.now() < examDeadline)
-      return NextResponse.json({ error: "The handwritten upload window opens when the exam timer ends." }, { status: 403 })
-    if (Date.now() > examDeadline + duration * 60_000 + 30_000)
-      return NextResponse.json({ error: "The handwritten answer upload window has expired." }, { status: 403 })
-    exam.photoUploadWindows ||= {}
-    const existing = exam.photoUploadWindows[key]
-    if (existing && Date.now() > Date.parse(existing.closesAt) + 30_000)
-      return NextResponse.json({ error: "The handwritten upload window has expired." }, { status: 403 })
-    const window = existing || {
-      openedAt: examStart.deadlineAt,
-      closesAt: new Date(examDeadline + duration * 60_000).toISOString(),
-    }
-    exam.photoUploadWindows[key] = window
-    await saveExam(exam)
-    return NextResponse.json(window)
-  }
-  if (body.action === "heartbeat") {
-    exam.candidateStartTimes ||= {}
-    const start = exam.candidateStartTimes?.[student.id]
-    if (!start)
-      return NextResponse.json({ error: "The timed exam has not been started for this candidate." }, { status: 403 })
-    if (Date.now() > Date.parse(start.deadlineAt))
-      return NextResponse.json({ error: "The exam timer has ended." }, { status: 409 })
-    const answeredCount = Math.max(0, Math.floor(Number(body.answeredCount) || 0))
-    const totalQuestionCount = Math.max(answeredCount, Math.floor(Number(body.totalQuestionCount) || 0))
-    exam.candidateStartTimes[student.id] = {
-      ...start,
-      candidateName: student.fullName,
-      candidateNumber,
-      answeredCount: Math.min(answeredCount, totalQuestionCount),
-      totalQuestionCount,
-      lastSeenAt: new Date().toISOString(),
-    }
-    await saveExam(exam)
-    return NextResponse.json({ ok: true })
-  }
-  const gate = timeGate(exam)
-  if ((body.action === "enter" || body.action === "start") && gate === "early")
-    return NextResponse.json(
-      {
-        gate,
-        startTime: exam.startTime,
-        endTime: exam.endTime,
-        title: exam.title,
-        subject: exam.subject,
-        durationMinutes: exam.durationMinutes,
-        maxAttempts: exam.maxAttempts,
-        gradeBands: exam.gradeBands ?? defaultGradeBands,
-        photoUploadWindowMinutes: exam.photoUploadWindowMinutes || 0,
-      },
-      { status: 403 },
-    )
-  if ((body.action === "enter" || body.action === "start") && gate === "closed")
-    return NextResponse.json({ gate }, { status: 403 })
+      gate: "closed", error: used >= (exam.maxAttempts ?? 1)
+        ? "You have used all attempts for this exam." : "This exam has closed.",
+    }, { status: 403 })
+}
 
-  if (body.action === "enter" || body.action === "start") {
-    const completedAttempts = exam.attempts.filter(
-      (attempt) =>
-        belongsToStudent(attempt) &&
-        (attempt.status === "submitted" || attempt.status === "graded"),
-    ).length
-    if (completedAttempts >= attemptLimit(exam))
-      return NextResponse.json(
-        { error: "The allowed number of attempts has been used.", gate: "closed" },
-        { status: 403 },
-      )
-    let deadlineAt: string | undefined
+function recordSignals(start: ActiveAttempt, body: Body) {
+  if (typeof body.clipboardBlocks === "number" && Number.isInteger(body.clipboardBlocks))
+    start.clipboardBlocks = Math.max(start.clipboardBlocks ?? 0, Math.min(999, body.clipboardBlocks))
+  if (body.cameraInterrupted === true) start.cameraInterrupted = true
+}
+
+function validPhoto(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 1_500_000 ||
+      !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(value)) return false
+  const image = Buffer.from(value.slice("data:image/jpeg;base64,".length), "base64")
+  return image.length >= 100 && image.readUInt16BE(image.length - 2) === 0xffd9
+}
+
+export async function POST(request: NextRequest, context: { params: Promise<{ examId: string }> }) {
+  const { examId } = await context.params
+  const body = await request.json().catch(() => null) as Body | null
+  // Count time at receipt of the complete payload, before database round trips.
+  const received = Date.now()
+  const session = await getStudentSession(request)
+  if (!session) return failure("Sign in to your student account first.", 401)
+  const { student, sessionId } = session
+  if (student.mustChangePassword) return failure("Change your temporary password before starting.", 403)
+  const key = student.id
+  if (!body || !["enter", "start", "heartbeat", "submit", "open-photo-upload", "photo", "answer-key"].includes(body.action))
+    return failure("Invalid exam request.")
+  const assigned = (exam: PortalExam) => student.assignedExamIds.includes(exam.id) ||
+    exam.assignedClassIds?.includes(student.classId)
+  const completed = (exam: PortalExam) => exam.attempts.filter((a) =>
+    ownsAttempt(student, a) && (a.status === "graded" || a.status === "submitted"))
+
+  if (body.action === "enter" || body.action === "answer-key") {
+    const exam = await getExam(examId)
+    if (!exam || !assigned(exam)) return failure("This exam is unavailable for your account.", 403)
+    const attempts = completed(exam)
+    if (body.action === "answer-key") {
+      const release = answerRelease(exam)
+      if (received < release) return NextResponse.json({ available: false, closesAt: new Date(release).toISOString() })
+      if (!attempts.length) return failure("Submit the examination before viewing the answers.", 403)
+      const latest = attempts[attempts.length - 1]
+      const presented = studentExam(exam, { startedAt: "", deadlineAt: "", shuffleSeed: latest.shuffleSeed })
+      const keys = new Map(exam.questions.paper1.map((q) => [q.id, q.correctOptionId]))
+      return NextResponse.json({
+        available: true,
+        paper1: presented.questions.paper1.map((q) => ({ ...q, correctOptionId: keys.get(q.id) })),
+        paper2: exam.questions.paper2.map(({ id, prompt, expectedAnswer, rubric }) => ({ id, prompt, expectedAnswer, rubric })),
+      })
+    }
+    const start = exam.candidateStartTimes?.[key]
+    const uploading = start && received >= writingDeadline(exam, start) && received < uploadDeadline(exam, key, start)
+    if (!uploading) {
+      const blocked = gateResponse(exam, attempts.length, received)
+      if (blocked) return blocked
+    }
+    return NextResponse.json({ exam: studentExam(exam), serverTime: Date.now() })
+  }
+
+  if (typeof body.clientId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.clientId))
+    return failure("Reopen this examination in the student portal.")
+  const clientId = body.clientId
+
+  type Receipt = { exam: PortalExam; attempt: ExamAttempt; isNew: boolean }
+  const result = await updateExams<NextResponse | Receipt>((exams) => {
+    const exam = exams.find((item) => item.id === examId)
+    if (!exam || !assigned(exam)) return failure("This exam is unavailable for your account.", 403)
+    const starts = exam.candidateStartTimes ??= {}
+    const now = Date.now()
     if (body.action === "start") {
-      const key = student.id
-      exam.candidateStartTimes ||= {}
-      const latestCompletion = exam.attempts
-        .filter((attempt) => belongsToStudent(attempt) && (attempt.status === "submitted" || attempt.status === "graded"))
-        .reduce((latest, attempt) => Math.max(latest, Date.parse(attempt.submittedAt) || 0), 0)
-      let start: { startedAt: string; deadlineAt: string } | undefined =
-        exam.candidateStartTimes[key]
-      // Clear a start record left by older versions after a completed attempt.
-      if (start && Date.parse(start.startedAt) <= latestCompletion) {
-        delete exam.candidateStartTimes[key]
+      // Closing an expired attempt and starting another must be separate actions.
+      if (starts[key]?.attemptId && now >= uploadDeadline(exam, key, starts[key]))
+        return failure("Your attempt has ended. Check its result in History before retrying.", 409)
+      const attempts = completed(exam)
+      let start: ActiveAttempt | undefined = starts[key]
+      if (start && attempts.some((item) => Date.parse(item.submittedAt) >= Date.parse(start!.startedAt))) {
+        delete starts[key]
         delete exam.photoUploadWindows?.[key]
         start = undefined
       }
+      const uploading = start && now >= writingDeadline(exam, start) && now < uploadDeadline(exam, key, start)
+      if (!uploading) {
+        const blocked = gateResponse(exam, attempts.length, now)
+        if (blocked) return blocked
+      }
+      if (start && now >= uploadDeadline(exam, key, start))
+        return failure("The writing time for this attempt has ended.", 409)
+      if (start?.clientId && (start.clientId !== clientId || start.sessionId !== sessionId)) {
+        // A disconnected browser can be replaced after its lease lapses. The
+        // server keeps the original draft, shuffle and deadline on that switch.
+        if (now - Date.parse(start.lastSeenAt || start.startedAt) < 45_000)
+          return failure("This attempt is open in another tab or device. If disconnected, wait 45 seconds and try again.", 409)
+        start.sessionChanges = (start.sessionChanges ?? 0) + 1
+      }
       if (!start) {
-        const startedAt = Date.now()
-        deadlineAt = new Date(Math.min(startedAt + exam.durationMinutes * 60_000, Date.parse(exam.endTime))).toISOString()
-        exam.candidateStartTimes[key] = {
-          startedAt: new Date(startedAt).toISOString(),
-          deadlineAt,
-          candidateName: student.fullName,
-          candidateNumber,
-          answeredCount: 0,
-          totalQuestionCount: exam.questions.paper1.length + exam.questions.paper2.length,
-          lastSeenAt: new Date().toISOString(),
+        const deadline = Math.min(now + exam.durationMinutes * 60_000, Date.parse(exam.endTime))
+        if (!Number.isFinite(deadline) || deadline <= now) return failure("This examination has closed.", 403)
+        start = {
+          startedAt: new Date(now).toISOString(), deadlineAt: new Date(deadline).toISOString(),
+          shuffleSeed: exam.shuffleObjectives ? randomUUID() : undefined,
+          answeredCount: 0, revision: 0, draft: {},
         }
-        await saveExam(exam)
-      } else {
-        deadlineAt = start.deadlineAt
+        delete exam.photoUploadWindows?.[key]
+      }
+      start.attemptId ??= randomUUID()
+      start.sessionId = sessionId
+      start.clientId = clientId
+      start.candidateName = student.fullName
+      start.candidateNumber = student.waecCandidateNumber || student.studentNumber
+      start.lastSeenAt = new Date(now).toISOString()
+      start.totalQuestionCount = exam.questions.paper1.length + exam.questions.paper2.length
+      starts[key] = start
+      if (uploading) {
+        exam.photoUploadWindows ??= {}
+        exam.photoUploadWindows[key] ??= {
+          openedAt: start.deadlineAt, closesAt: new Date(uploadDeadline(exam, key, start)).toISOString(),
+        }
+      }
+      return NextResponse.json({
+        exam: studentExam(exam, start, !!uploading), attemptId: start.attemptId,
+        deadlineAt: start.deadlineAt, serverTime: now, answers: start.draft ?? {},
+        revision: start.revision ?? 0, clipboardBlocks: start.clipboardBlocks ?? 0,
+        uploadUntil: exam.photoUploadWindows?.[key]?.closesAt, photos: start.photos ?? {},
+      })
+    }
+
+    const start = starts[key]
+    if (!body.attemptId || !start || start.attemptId !== body.attemptId) {
+      // A lost HTTP response or duplicate submit must not consume another attempt.
+      const previous = completed(exam).find((attempt) => attempt.id === body.attemptId)
+      if (previous && ["submit", "open-photo-upload", "heartbeat"].includes(body.action)) return { exam, attempt: previous, isNew: false }
+      return failure("This attempt has ended. Check History for the saved result.", 409)
+    }
+    if (start.sessionId !== sessionId || start.clientId !== clientId)
+      return failure("Another session is handling this attempt. Return to the student portal.", 409)
+
+    const deadline = writingDeadline(exam, start)
+    const uploadEnd = uploadDeadline(exam, key, start)
+    const window = exam.photoUploadWindows?.[key]
+    const hasUploads = uploadDuration(exam) > 0
+    const finish = (reason: SubmissionReason, at: number): Receipt => ({
+      exam, attempt: finishAttempt(exam, key, start, reason, at), isNew: true,
+    })
+    if (received >= uploadEnd) {
+      if (body.action === "photo") return failure("Upload time has ended. Only previously saved photos were included.", 409)
+      recordSignals(start, body)
+      return finish(hasUploads ? "upload" : "timeout", uploadEnd)
+    }
+
+    if (body.action === "photo") {
+      if (!window || received < deadline) return failure("The upload window is not open.", 403)
+      const id = body.questionId
+      if (!id || !exam.questions.paper2.some((part) => part.id === id && part.allowPhotoUpload))
+        return failure("This question does not accept photos.")
+      if (body.photo === null) delete start.photos?.[id]
+      else {
+        if (!validPhoto(body.photo)) return failure("Please take a clear, smaller photo and try again.")
+        start.photos ??= {}
+        start.photos[id] = body.photo
+      }
+      start.lastSeenAt = new Date(received).toISOString()
+      return NextResponse.json({ ok: true })
+    }
+
+    if (body.action === "open-photo-upload") {
+      if (!hasUploads) return failure("This exam has no written photo questions.")
+      if (received < deadline) return failure("Your upload window opens when writing time ends.", 409)
+      exam.photoUploadWindows ??= {}
+      exam.photoUploadWindows[key] ??= {
+        openedAt: start.deadlineAt, closesAt: new Date(uploadEnd).toISOString(),
+      }
+      start.lastSeenAt = new Date(received).toISOString()
+      recordSignals(start, body)
+      return NextResponse.json({ ...exam.photoUploadWindows[key], serverTime: Date.now() })
+    }
+
+    if (body.action === "heartbeat" && Boolean(window) !== (body.reason === "upload"))
+      return failure("This stage has already ended.", 409)
+    if (!window && hasUploads && body.action === "submit" &&
+        !["hidden", "fullscreen", "leave"].includes(body.reason || ""))
+      return failure("Upload handwritten work when your writing timer ends.", 409)
+    if (!window && received < deadline && body.answers !== undefined) {
+      const draft = validateAnswers(exam, body.answers)
+      if (!draft) return failure("Some answers are invalid or too long. Check your entries.")
+      if (!Number.isSafeInteger(body.revision) || body.revision! < 0)
+        return failure("Invalid draft version.")
+      if (body.revision! > (start.revision ?? -1)) {
+        start.draft = draft
+        start.revision = body.revision
+        start.answeredCount = answeredCount(exam.questions, draft)
       }
     }
-    return NextResponse.json({
-      gate,
-      exam: studentSafeExam(
-        exam,
-        body.action === "start" ? exam.questions : { paper1: [], paper2: [] },
-      ),
-      deadlineAt,
-    })
-  }
-  const attempt: ExamAttempt = {
-    id: randomUUID(),
-    studentId: student.id,
-    candidateName: student.fullName,
-    candidateNumber,
-    submittedAt: new Date().toISOString(),
-    objectiveScore: 0,
-    objectiveMax: exam.questions.paper1.reduce(
-      (total, q) => total + (q.marks || 1),
-      0,
-    ),
-    status: "submitted",
-    warnings: 0,
-    reshuffleCount: 0,
-    answers: body.answers || {},
-  }
-  if (!exam.candidateStartTimes?.[student.id])
-    return NextResponse.json({ error: "Start the assigned exam before submitting it." }, { status: 403 })
-  const completedAttempts = exam.attempts.filter(
-    (item) => belongsToStudent(item) && (item.status === "submitted" || item.status === "graded"),
-  ).length
-  const maxAttempts = attemptLimit(exam)
-  if (completedAttempts >= maxAttempts)
-    return NextResponse.json({ error: "You have used all attempts allowed for this examination." }, { status: 403 })
-  const allowedPhotoIds = new Set(exam.questions.paper2.filter((question) => question.allowPhotoUpload).map((question) => question.id))
-  const photos = body.photoAnswers || {}
-  const hasPhotoFeature = allowedPhotoIds.size > 0 && (exam.photoUploadWindowMinutes || 0) > 0
-  const uploadWindow = exam.photoUploadWindows?.[student.id]
-  if (hasPhotoFeature && (!uploadWindow || Date.now() > Date.parse(uploadWindow.closesAt) + 30_000))
-    return NextResponse.json({ error: "The handwritten answer upload window is missing or has expired." }, { status: 403 })
-  for (const [questionId, dataUrl] of Object.entries(photos)) {
-    if (!allowedPhotoIds.has(questionId) || typeof dataUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,/.test(dataUrl) || dataUrl.length > 1_500_000)
-      return NextResponse.json({ error: "A photo is invalid, too large, or not allowed for this question." }, { status: 400 })
-  }
-  attempt.photoAnswers = photos
-  const presented = exam.questions
-  attempt.objectiveScore = presented.paper1.reduce(
-    (total, q) =>
-      total +
-      (q.correctOptionId && body.answers?.[q.id] === q.correctOptionId
-        ? q.marks || 1
-        : 0),
-    0,
-  )
-  attempt.objectiveMax = presented.paper1.reduce(
-    (total, q) => total + (q.marks || 1),
-    0,
-  )
-  if (presented.paper2.length) {
+    recordSignals(start, body)
+    start.lastSeenAt = new Date(Math.max(received, Date.parse(start.lastSeenAt || start.startedAt))).toISOString()
+    if (body.action === "heartbeat")
+      return NextResponse.json({ ok: true, revision: start.revision, serverTime: Date.now(), writingEnded: !window && received >= deadline })
+
+    const reason = body.reason === "hidden" || body.reason === "fullscreen" || body.reason === "leave"
+      ? body.reason : "manual"
+    return finish(reason, received)
+  })
+
+  if (result instanceof NextResponse) return result
+  const { exam, isNew } = result
+  let { attempt } = result
+  if (isNew && exam.questions.paper2.length) {
     try {
-      const grades = await gradeTheoryAnswers(
-        presented.paper2,
-        body.answers || {},
-        photos,
-      )
-      attempt.theoryScore = grades.reduce(
-        (total, grade) => total + grade.awardedMarks,
-        0,
-      )
-      attempt.theoryMax = grades.reduce(
-        (total, grade) => total + grade.maxMarks,
-        0,
-      )
-      attempt.theoryReport = grades
-      attempt.status = "graded"
+      attempt = await gradeAttempt(exam, attempt)
     } catch {
-      // Keep objective results immediately; paper 2 remains visibly pending.
+      // Work is committed before calling the grader. A teacher can retry marking.
     }
   }
-  exam.attempts.push(attempt)
-  // A submitted try is complete. The next allowed retry gets its own fresh timer.
-  delete exam.candidateStartTimes?.[student.id]
-  delete exam.photoUploadWindows?.[student.id]
-  await saveExam(exam)
-  const studentAttempt = { ...attempt, photoAnswers: undefined }
-  const attemptsUsed = exam.attempts.filter(
-    (item) => belongsToStudent(item) && (item.status === "submitted" || item.status === "graded"),
-  ).length
-  const attemptsRemaining = Math.max(0, attemptLimit(exam) - attemptsUsed)
+  const attemptsUsed = completed(exam).length
+  const maxAttempts = exam.maxAttempts ?? 1
+  const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed)
+  const { id, status, objectiveScore, objectiveMax, theoryScore, theoryMax, endedBy } = attempt
   return NextResponse.json({
-    attempt: studentAttempt,
-    attemptsUsed,
-    maxAttempts: attemptLimit(exam),
-    attemptsRemaining,
-    canRetry: attemptsRemaining > 0 && Date.now() <= Date.parse(exam.endTime),
-    paper2Pending:
-      body.action === "submit" &&
-      !!exam.questions.paper2.length &&
-      attempt.theoryScore === undefined,
+    attempt: { id, status, objectiveScore, objectiveMax, theoryScore, theoryMax, endedBy },
+    attemptsUsed, maxAttempts, attemptsRemaining,
+    canRetry: attemptsRemaining > 0 && Date.now() < Date.parse(exam.endTime) && !exam.candidateStartTimes?.[key],
+    paper2Pending: !!exam.questions.paper2.length && theoryScore === undefined,
   })
 }

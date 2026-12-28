@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { isTeacherRequest } from "../../../../../../../server/auth"
-import { getExam, saveExam } from "../../../../../../../server/examStore"
+import { updateExams } from "../../../../../../../server/examStore"
 
 export async function POST(
   request: NextRequest,
@@ -9,12 +9,13 @@ export async function POST(
   if (!isTeacherRequest(request))
     return NextResponse.json({ error: "Sign in required." }, { status: 401 })
   const { examId, attemptId } = await context.params
-  const exam = await getExam(examId)
-  if (!exam) return NextResponse.json({ error: "Exam not found." }, { status: 404 })
-  const attempt = exam.attempts.find((item) => item.id === attemptId)
-  if (!attempt || attempt.theoryScore === undefined)
-    return NextResponse.json({ error: "An AI graded submission was not found." }, { status: 404 })
-  attempt.teacherReviewed = true
-  await saveExam(exam)
-  return NextResponse.json({ ok: true })
+  const reviewed = await updateExams((exams) => {
+    const exam = exams.find((item) => item.id === examId)
+    const attempt = exam?.attempts.find((item) => item.id === attemptId)
+    if (!attempt || attempt.theoryScore === undefined) return false
+    attempt.teacherReviewed = true
+    return true
+  })
+  return reviewed ? NextResponse.json({ ok: true })
+    : NextResponse.json({ error: "An AI graded submission was not found." }, { status: 404 })
 }

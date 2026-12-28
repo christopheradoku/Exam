@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
+import { UiIcon, type IconName } from "./UiIcon"
 import type { ObjectiveQuestion, TheoryPart } from "./lib/examTypes"
-import { defaultGradeBands, type ExamAttempt, type GradeBand, type PortalExam } from "./lib/portalTypes"
+import { defaultGradeBands, submissionReasons, type ExamAttempt, type GradeBand, type PortalExam } from "./lib/portalTypes"
 import type { StudentClass, StudentProfile } from "./lib/studentTypes"
 
 type View = "overview" | "exams" | "students" | "results" | "settings"
@@ -13,23 +14,6 @@ type Parsed = {
   source?: string
 }
 
-type IconName =
-  | "home"
-  | "exam"
-  | "results"
-  | "settings"
-  | "help"
-  | "shield"
-  | "ai"
-  | "camera"
-  | "users"
-  | "check"
-  | "database"
-  | "chevron"
-  | "external"
-  | "link"
-  | "close"
-  | "plus"
 
 const navItems: { id: View; label: string; icon: IconName }[] = [
   { id: "overview", label: "Overview", icon: "home" },
@@ -39,104 +23,6 @@ const navItems: { id: View; label: string; icon: IconName }[] = [
   { id: "settings", label: "Settings", icon: "settings" },
 ]
 
-function UiIcon({ name }: { name: IconName }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      {name === "home" && (
-        <>
-          <path d="m3 10 9-7 9 7" />
-          <path d="M5 9v11h14V9M9 20v-6h6v6" />
-        </>
-      )}
-      {name === "exam" && (
-        <>
-          <path d="M7 3h8l4 4v14H7z" />
-          <path d="M15 3v5h4M10 12h6M10 16h6" />
-        </>
-      )}
-      {name === "results" && (
-        <>
-          <path d="M4 20V10h4v10M10 20V4h4v16M16 20v-7h4v7" />
-          <path d="M3 20h18" />
-        </>
-      )}
-      {name === "settings" && (
-        <>
-          <path d="M4 6h16M4 12h16M4 18h16" />
-          <circle cx="8" cy="6" r="2" fill="currentColor" stroke="none" />
-          <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none" />
-          <circle cx="10" cy="18" r="2" fill="currentColor" stroke="none" />
-        </>
-      )}
-      {name === "help" && (
-        <>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M9.6 9a2.5 2.5 0 1 1 4.6 1.3c-.8 1.1-2.2 1.2-2.2 2.7M12 16.5h.01" />
-        </>
-      )}
-      {name === "shield" && (
-        <>
-          <path d="M12 3 20 6v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6z" />
-          <path d="m9 12 2 2 4-4" />
-        </>
-      )}
-      {name === "ai" && (
-        <>
-          <rect x="7" y="7" width="10" height="10" rx="2" />
-          <path d="M10 11h4M10 14h2M9 3v4m6-4v4M9 17v4m6-4v4M3 9h4m-4 6h4m10-6h4m-4 6h4" />
-        </>
-      )}
-      {name === "camera" && (
-        <>
-          <path d="M4 7h3l1.5-2h7L17 7h3v12H4z" />
-          <circle cx="12" cy="13" r="3.5" />
-        </>
-      )}
-      {name === "users" && (
-        <>
-          <circle cx="9" cy="8" r="3" />
-          <path d="M3.5 20v-1.5a5.5 5.5 0 0 1 11 0V20zM16 5.5a3 3 0 0 1 0 5.8M17 14a4 4 0 0 1 3.5 4v2" />
-        </>
-      )}
-      {name === "check" && (
-        <>
-          <circle cx="12" cy="12" r="9" />
-          <path d="m8 12 2.5 2.5L16 9" />
-        </>
-      )}
-      {name === "database" && (
-        <>
-          <ellipse cx="12" cy="5" rx="8" ry="3" />
-          <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
-        </>
-      )}
-      {name === "chevron" && <path d="m9 6 6 6-6 6" />}
-      {name === "external" && (
-        <>
-          <path d="M14 5h5v5M19 5l-8 8" />
-          <path d="M18 13v5H5V5h5" />
-        </>
-      )}
-      {name === "link" && (
-        <g strokeWidth="2.8">
-          <path d="m9.5 14.5-2 2a4 4 0 0 1-5.7-5.7l4.5-4.5a4 4 0 0 1 5.7 0" />
-          <path d="m14.5 9.5 2-2a4 4 0 0 1 5.7 5.7l-4.5 4.5a4 4 0 0 1-5.7 0" />
-          <path d="m8.5 15.5 7-7" />
-        </g>
-      )}
-      {name === "close" && <path d="m7 7 10 10M17 7 7 17" />}
-      {name === "plus" && <path d="M12 5v14M5 12h14" />}
-    </svg>
-  )
-}
 
 function dateInput(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
@@ -271,9 +157,13 @@ export default function App() {
   }
 
   async function signOut() {
-    await fetch("/api/auth/logout", { method: "POST" })
-    setAuthenticated(false)
-    setExams([])
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" })
+      if (!response.ok) throw new Error()
+      window.location.replace("/")
+    } catch {
+      setToast("Sign-out could not be confirmed. Reconnect and sign out before leaving this device.")
+    }
   }
 
   async function saveNewExam(exam: PortalExam) {
@@ -335,9 +225,9 @@ export default function App() {
               review results from one workspace.
             </p>
             <div className="hero-points">
-              <span>✓ AI assisted question parsing</span>
-              <span>✓ Scheduled exams assigned to students</span>
-              <span>✓ Objective and theory results</span>
+              <span><UiIcon name="exam" /> AI-assisted question parsing</span>
+              <span><UiIcon name="schedule" /> Scheduled exams assigned to students</span>
+              <span><UiIcon name="results" /> Objective and theory results</span>
             </div>
           </div>
           <small className="hero-foot">VIRTUAL EXAM · TEACHER PORTAL</small>
@@ -374,7 +264,7 @@ export default function App() {
               </p>
             </div>
             <a className="student-portal-link" href="/student">
-              Student? Sign in or request an account
+              <UiIcon name="student" size={16} /> Student? Sign in or request an account
             </a>
           </form>
         </section>
@@ -417,7 +307,7 @@ export default function App() {
               <small>Exam coordinator</small>
             </div>
             <button title="Sign out" onClick={signOut}>
-              <UiIcon name="external" />
+              <UiIcon name="logout" size={17} />
             </button>
           </div>
         </div>
@@ -431,7 +321,7 @@ export default function App() {
           </div>
           <div className="top-actions">
             <span className="secure-pill">
-              <i /> Secure environment
+              <UiIcon name="shield" size={16} /> Teacher session
             </span>
             <button className="avatar-small" title="Sign out" onClick={signOut}>
               TA
@@ -492,7 +382,7 @@ export default function App() {
       )}
       {toast && (
         <div className="toast" role="status">
-          ✓ <span>{toast}</span>
+          <UiIcon name="check" size={17} /> <span>{toast}</span>
           <button onClick={() => setToast("")} aria-label="Dismiss notification"><UiIcon name="close" /></button>
         </div>
       )}
@@ -591,7 +481,7 @@ function Overview({
               <p>Manage schedules and student assignments.</p>
             </div>
             <button className="text-button" onClick={() => onView("exams")}>
-              <span>View all <UiIcon name="chevron" /></span>
+              View all <UiIcon name="chevron" />
             </button>
           </div>
           {recent.length ? (
@@ -626,10 +516,9 @@ function Overview({
           <div className="proctor-note">
             <span><UiIcon name="camera" /></span>
             <div>
-              <strong>Local camera checks are ready</strong>
+              <strong>Exam safeguards</strong>
               <p>
-                Students do not need an API key or external face-tracking
-                service.
+                Timed sessions save work as students write. Review how each attempt ended in Results.
               </p>
             </div>
           </div>
@@ -721,7 +610,7 @@ function ExamTable({
             return activeCandidates.length ? (
               <div className="exam-live-progress">
                 <div className="exam-live-progress-heading">
-                  <small>LIVE CANDIDATE PROGRESS</small>
+                  <small><UiIcon name="users" /> LIVE CANDIDATE PROGRESS</small>
                   <strong>{activeCandidates.length} writing</strong>
                 </div>
                 {activeCandidates.map((candidate, index) => {
@@ -733,6 +622,7 @@ function ExamTable({
                       <div><span>{candidate.candidateName || "Candidate"}</span><strong>{percentage}%</strong></div>
                       <div className="exam-live-track"><span style={{ width: `${percentage}%` }} /></div>
                       <small>{answered} of {total} questions answered</small>
+                      <SessionNotes activity={candidate} />
                     </div>
                   )
                 })}
@@ -747,7 +637,7 @@ function ExamTable({
                     aria-label={`Details for ${exam.title}`}
                     onClick={() => onDetails(exam)}
                   >
-                    i
+                    <UiIcon name="info" />
                   </button>
                   <button
                     title="Copy student link"
@@ -780,10 +670,10 @@ function ExamTable({
                         method: "DELETE",
                       })
                       if (response.ok) window.location.reload()
-                      else onToast("Could not delete this examination.")
+                      else onToast((await response.json()).error || "Could not delete this examination.")
                     }}
                   >
-                    <UiIcon name="close" />
+                    <UiIcon name="delete" />
                   </button>
                 </div>
           </div>
@@ -894,7 +784,7 @@ function ExamDetailsModal({
                 className="secondary-button"
                 onClick={() => void copy(studentLink, "Student link")}
               >
-                Copy link
+                <UiIcon name="copy" /> Copy link
               </button>
             </div>
           </div>
@@ -915,12 +805,20 @@ function ExamDetailsModal({
               <span>CANDIDATE ATTEMPTS</span>
               <strong>{exam.attempts.length}</strong>
             </div>
+            <div>
+              <span>PAPER 1 ORDER</span>
+              <strong><UiIcon name={exam.shuffleObjectives ? "shuffle" : "exam"} /> {exam.shuffleObjectives ? "Shuffled per attempt" : "Original order"}</strong>
+            </div>
+            <div>
+              <span>ATTEMPTS PER STUDENT</span>
+              <strong>{exam.maxAttempts || 1}</strong>
+            </div>
           </div>
         </div>
         <footer className="modal-footer">
           <div className="modal-footer-actions">
             <button className="secondary-button" onClick={onEdit}>
-              Edit examination
+              <UiIcon name="edit" /> Edit examination
             </button>
             <button className="text-button" onClick={onClose}>Close</button>
           </div>
@@ -994,6 +892,17 @@ function ExamsPage({
   )
 }
 
+function SessionNotes({ activity }: { activity: Pick<ExamAttempt, "cameraInterrupted" | "clipboardBlocks" | "sessionChanges"> }) {
+  if (!activity.cameraInterrupted && !activity.clipboardBlocks && !activity.sessionChanges) return null
+  return (
+    <span className="session-notes">
+      {!!activity.clipboardBlocks && <small><UiIcon name="pasteBlocked" /> Blocked transfers · {activity.clipboardBlocks}</small>}
+      {!!activity.sessionChanges && <small><UiIcon name="retry" /> Session changes · {activity.sessionChanges}</small>}
+      {activity.cameraInterrupted && <small><UiIcon name="cameraOff" /> Camera interrupted</small>}
+    </span>
+  )
+}
+
 function ResultsPage({ exams }: { exams: PortalExam[] }) {
   const [reviewedIds, setReviewedIds] = useState<Set<string>>(new Set())
   const [gradingIds, setGradingIds] = useState<Set<string>>(new Set())
@@ -1002,6 +911,7 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
     .flatMap((exam) =>
       exam.attempts.map((attempt) => ({
         ...attempt,
+        hasTheory: exam.questions.paper2.length > 0,
         examId: exam.id,
         examTitle: exam.title,
         subject: exam.subject,
@@ -1047,7 +957,7 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
           <span className="eyebrow">CANDIDATE PERFORMANCE</span>
           <h1>Results &amp; submissions</h1>
           <p>
-            Review objective scores, theory grading, and submission history.
+            Review scores and how each attempt ended. Camera interruptions and blocked actions can happen accidentally. Check with the student before drawing conclusions.
           </p>
         </div>
       </div>
@@ -1061,7 +971,7 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
                   <th>EXAMINATION</th>
                   <th>OBJECTIVE</th>
                   <th>THEORY</th>
-                  <th>FACE CHECK</th>
+                  <th>EXAM SESSION</th>
                   <th>SUBMITTED</th>
                   <th>STATUS</th>
                 </tr>
@@ -1088,7 +998,7 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
                       </strong>
                     </td>
                     <td>
-                      {attempt.theoryScore === undefined ? (
+                      {!attempt.hasTheory ? "—" : attempt.theoryScore === undefined ? (
                         <div className="pending-grade">
                           <span className="pending">Pending AI grade</span>
                           <button
@@ -1116,7 +1026,7 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
                       )}
                       <TheoryFeedbackDetails
                         report={attempt.theoryReport}
-                        photoAnswers={attempt.photoAnswers}
+                        photoQuestionIds={attempt.photoQuestionIds}
                         examId={attempt.examId}
                         attemptId={attempt.id}
                         reviewed={Boolean(attempt.teacherReviewed) || reviewedIds.has(attempt.id)}
@@ -1124,8 +1034,12 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
                       />
                     </td>
                     <td>
-                      <strong>Presence reminder</strong>
-                      <small className="td-sub">No face detection lockouts</small>
+                      <strong className="session-end">
+                        <UiIcon name={!attempt.endedBy ? "history" : attempt.endedBy === "manual" ? "check"
+                          : ["timeout", "upload"].includes(attempt.endedBy) ? "timer" : "attention"} />
+                        {attempt.endedBy ? submissionReasons[attempt.endedBy] : "Earlier record"}
+                      </strong>
+                      <SessionNotes activity={attempt} />
                     </td>
                     <td>{new Date(attempt.submittedAt).toLocaleString()}</td>
                     <td>
@@ -1161,14 +1075,14 @@ function ResultsPage({ exams }: { exams: PortalExam[] }) {
 
 function TheoryFeedbackDetails({
   report,
-  photoAnswers,
+  photoQuestionIds,
   examId,
   attemptId,
   reviewed: initialReviewed,
   onReviewed,
 }: {
   report?: ExamAttempt["theoryReport"]
-  photoAnswers?: ExamAttempt["photoAnswers"]
+  photoQuestionIds?: string[]
   examId: string
   attemptId: string
   reviewed: boolean
@@ -1177,7 +1091,8 @@ function TheoryFeedbackDetails({
   const [reviewed, setReviewed] = useState(initialReviewed)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  if (!report?.length && !Object.keys(photoAnswers || {}).length) return null
+  const [expanded, setExpanded] = useState(false)
+  if (!report?.length && !photoQuestionIds?.length) return null
   async function markReviewed() {
     setBusy(true)
     setError("")
@@ -1194,16 +1109,20 @@ function TheoryFeedbackDetails({
     }
   }
   return (
-    <details className="theory-feedback-details">
-      <summary>AI notes and submitted work</summary>
-      {Object.entries(photoAnswers || {}).map(([questionId, image]) => (
-        <div key={`photo-${questionId}`}>
-          <strong>{questionId} · handwritten answer</strong>
-          <a href={image} target="_blank" rel="noreferrer">
-            <img className="submitted-answer-photo" src={image} alt={`Handwritten answer for ${questionId}`} />
-          </a>
-        </div>
-      ))}
+    <details className="theory-feedback-details" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary><UiIcon name="review" /> AI notes and submitted work</summary>
+      {expanded && photoQuestionIds?.map((questionId) => {
+        const url = `/api/exams/${examId}/attempts/${attemptId}/photo?question=${encodeURIComponent(questionId)}`
+        return (
+          <div key={questionId}>
+            <strong>{questionId} · handwritten answer</strong>
+            <a href={url} target="_blank" rel="noreferrer">
+              <img className="submitted-answer-photo" loading="lazy" src={url} alt={`Handwritten answer for ${questionId}`} />
+              <UiIcon name="external" /> Open full photo
+            </a>
+          </div>
+        )
+      })}
       {(report || []).map((item) => (
         <div key={item.questionId}>
           <strong>
@@ -1381,11 +1300,11 @@ function StudentsPage({
           <div className="panel-head"><div><h2>Classes</h2><p>Students choose from these classes when registering.</p></div></div>
           <div className="student-create-row">
             <label>New class name<input value={newClassName} onChange={(event) => setNewClassName(event.target.value)} placeholder="e.g. Form 3A" minLength={2} maxLength={50} required /></label>
-            <button className="primary-button" disabled={busy || !newClassName.trim()}>Add class</button>
+            <button className="primary-button" disabled={busy || !newClassName.trim()}><UiIcon name="plus" /> Add class</button>
           </div>
           {classes.length ? <div className="student-class-list">{classes.map((studentClass) => {
             const memberCount = students.filter((student) => student.classId === studentClass.id).length
-            return <div className="student-class-chip" key={studentClass.id}><span><strong>{studentClass.name}</strong><small>{memberCount} student{memberCount === 1 ? "" : "s"}</small></span><button type="button" className="text-button danger-text" disabled={busy || memberCount > 0} title={memberCount ? "Move or delete the students first" : "Delete class"} onClick={() => void deleteClass(studentClass)}>Delete</button></div>
+            return <div className="student-class-chip" key={studentClass.id}><span><strong>{studentClass.name}</strong><small>{memberCount} student{memberCount === 1 ? "" : "s"}</small></span><button type="button" className="text-button danger-text" disabled={busy || memberCount > 0} title={memberCount ? "Move or delete the students first" : "Delete class"} onClick={() => void deleteClass(studentClass)}><UiIcon name="delete" /> Delete</button></div>
           })}</div> : <p className="student-no-exams">No classes yet. Add a class before creating student accounts.</p>}
         </form>
         <form className="panel student-create-panel" onSubmit={(event) => { event.preventDefault(); void updateStudent({ action: "create", ...newStudent }) }}>
@@ -1396,7 +1315,7 @@ function StudentsPage({
             <label>Class<select value={newStudent.classId} onChange={(event) => setNewStudent((current) => ({ ...current, classId: event.target.value }))} required><option value="">Select class</option>{classes.map((studentClass) => <option value={studentClass.id} key={studentClass.id}>{studentClass.name}</option>)}</select></label>
             <label>WAEC candidate number <span className="optional-label">Optional</span><input value={newStudent.waecCandidateNumber} onChange={(event) => setNewStudent((current) => ({ ...current, waecCandidateNumber: event.target.value }))} maxLength={32} /></label>
           </div>
-          <button className="primary-button" disabled={busy || !classes.length}>Create student account</button>
+          <button className="primary-button" disabled={busy || !classes.length}><UiIcon name="addStudent" /> Create student account</button>
           {!classes.length && <small className="student-form-help">Add a class first so the account can be assigned to it.</small>}
         </form>
       </section>
@@ -1427,7 +1346,7 @@ function StudentsPage({
             disabled={busy || !selectedClass || !selectedExam}
             onClick={() => void updateStudent({ action: "assign-class", classId: selectedClass, examId: selectedExam, assigned: true })}
           >
-            Assign to class
+            <UiIcon name="users" /> Assign to class
           </button>
         </div>
       </section>
@@ -1437,7 +1356,7 @@ function StudentsPage({
           <span className="empty-illustration"><UiIcon name="users" /></span>
           <strong>No student registrations yet</strong>
           <p>Create a class and add student accounts here, or let students request access through the registration page.</p>
-          <a className="secondary-button" href="/student">Open student registration</a>
+          <a className="secondary-button" href="/student"><UiIcon name="addStudent" /> Open student registration</a>
         </section>
       ) : (
         <section className="student-admin-list">
@@ -1461,30 +1380,30 @@ function StudentsPage({
               </div>
               <div className="student-admin-actions">
                 {student.status === "pending" ? (
-                  <button className="primary-button" disabled={busy} onClick={() => void updateStudent({ action: "approve", studentId: student.id })}>Approve</button>
+                  <button className="primary-button" disabled={busy} onClick={() => void updateStudent({ action: "approve", studentId: student.id })}><UiIcon name="check" /> Approve</button>
                 ) : (
                   <>
                     <button className="secondary-button" disabled={busy} onClick={() => void updateStudent({ action: "set-status", studentId: student.id, status: student.status === "active" ? "disabled" : "active" })}>
                       {student.status === "active" ? "Disable" : "Activate"}
                     </button>
-                    <button className="secondary-button" disabled={busy} onClick={() => void updateStudent({ action: "reset-password", studentId: student.id })}>Reset password</button>
+                    <button className="secondary-button" disabled={busy} onClick={() => void updateStudent({ action: "reset-password", studentId: student.id })}><UiIcon name="key" /> Reset password</button>
                   </>
                 )}
               </div>
               {temporaryPassword?.studentId === student.id && (
                 <div className="student-temp-password">
                   <span>Temporary password · <strong>{temporaryPassword.value}</strong> · student must change it after sign-in</span>
-                  <button className="text-button" onClick={() => void navigator.clipboard.writeText(temporaryPassword.value).then(() => onToast("Temporary password copied."))}>Copy</button>
+                  <button className="text-button" onClick={() => void navigator.clipboard.writeText(temporaryPassword.value).then(() => onToast("Temporary password copied."))}><UiIcon name="copy" /> Copy</button>
                 </div>
               )}
               <details className="student-edit-details">
-                <summary>Edit student details</summary>
+                <summary><UiIcon name="edit" /> Edit student details</summary>
                 <StudentEditForm student={student} classes={classes} busy={busy} onSave={(changes) => void updateStudent({ action: "edit", studentId: student.id, ...changes })} />
               </details>
-              <div className="student-admin-danger"><button className="text-button danger-text" disabled={busy} onClick={() => deleteStudent(student)}>Delete student and records</button></div>
+              <div className="student-admin-danger"><button className="text-button danger-text" disabled={busy} onClick={() => deleteStudent(student)}><UiIcon name="delete" /> Delete student and records</button></div>
               {student.status === "active" && (
                 <details className="student-assignment-details">
-                  <summary>Assigned examinations <span>{assignedCount}</span></summary>
+                  <summary><UiIcon name="exam" /> Assigned examinations <span>{assignedCount}</span></summary>
                   {exams.length ? (
                     <div className="student-assignment-options">
                       {exams.map((exam) => {
@@ -1535,7 +1454,7 @@ function StudentEditForm({
       <label>Student ID<input value={draft.studentNumber} onChange={(event) => setDraft((current) => ({ ...current, studentNumber: event.target.value }))} minLength={2} maxLength={32} required /></label>
       <label>Class<select value={draft.classId} onChange={(event) => setDraft((current) => ({ ...current, classId: event.target.value }))} required><option value="">Select class</option>{classes.map((studentClass) => <option value={studentClass.id} key={studentClass.id}>{studentClass.name}</option>)}</select></label>
       <label>WAEC candidate number<input value={draft.waecCandidateNumber} onChange={(event) => setDraft((current) => ({ ...current, waecCandidateNumber: event.target.value }))} maxLength={32} /></label>
-      <button className="secondary-button" disabled={busy}>Save student details</button>
+      <button className="secondary-button" disabled={busy}><UiIcon name="check" /> Save student details</button>
     </form>
   )
 }
@@ -1571,12 +1490,11 @@ function SettingsPage({ onToast }: { onToast: (message: string) => void }) {
           <span className="settings-icon green"><UiIcon name="shield" /></span>
           <h2>Candidate protection</h2>
           <p>
-            The local camera check gives a brief beep only when no face is
-            detected. Face detection never locks or submits an examination.
+            The server saves answers and enforces time and attempt limits. Leaving fullscreen or switching tabs during writing submits the exam. Missing faces trigger reminders only.
           </p>
           <div className="config-status">
             <i className="configured" />
-            Face presence reminders are ready
+            Session details appear in Results
           </div>
         </div>
         <div className="panel settings-card">
@@ -1618,6 +1536,7 @@ function CreateExamModal({
   )
   const [duration, setDuration] = useState(initialExam?.durationMinutes || 60)
   const [maxAttempts, setMaxAttempts] = useState(initialExam?.maxAttempts || 1)
+  const [shuffleObjectives, setShuffleObjectives] = useState(initialExam ? !!initialExam.shuffleObjectives : true)
   const [gradeBands, setGradeBands] = useState<GradeBand[]>(
     initialExam?.gradeBands || defaultGradeBands,
   )
@@ -1798,13 +1717,14 @@ function CreateExamModal({
         maxWarnings: 0,
         maxRetries: 0,
         maxAttempts,
+        shuffleObjectives,
         gradeBands,
         assignedClassIds: selectedClassIds,
         photoUploadWindowMinutes: parsed.paper2.some((question) => question.allowPhotoUpload)
           ? photoUploadWindowMinutes
           : 0,
         questions: parsed,
-        attempts: initialExam?.attempts || [],
+        attempts: [],
         createdAt: initialExam?.createdAt || new Date().toISOString(),
       }
       await onSave(exam)
@@ -1937,12 +1857,21 @@ function CreateExamModal({
               </section>
               <div className="section-divider">
                 <div>
-                  <strong>Camera supervision</strong>
-                  <small>Local camera check uses a gentle face-presence reminder.</small>
+                  <strong><UiIcon name="shield" /> Exam safeguards</strong>
+                  <small>One active session per attempt. The server controls writing and upload deadlines.</small>
                 </div>
               </div>
-              <div className="ai-answer-notice">
-                Students can move naturally and look down to write. If the camera cannot detect a face for about two seconds, it plays a brief beep every few seconds. Face detection never locks or submits an exam.
+              <div className="exam-safeguards">
+                <label>
+                  <UiIcon name="shuffle" />
+                  <span>
+                    <strong>Shuffle Paper 1 questions and choices</strong>
+                    <small>Each attempt gets its own order. Turn this off for linked questions or shared passages. Paper 2 stays in order.</small>
+                  </span>
+                  <input type="checkbox" checked={shuffleObjectives} onChange={(event) => setShuffleObjectives(event.target.checked)} />
+                </label>
+                <p><UiIcon name="full" /> Leaving fullscreen or switching tabs during writing submits the attempt.</p>
+                <p><UiIcon name="scan" /> A missing face triggers a reminder beep only. Camera interruptions appear in the session report.</p>
               </div>
               <div className="form-grid">
                 <Field label="Allowed attempts per candidate">
@@ -2144,7 +2073,7 @@ function CreateExamModal({
                             )
                           }
                         >
-                          {question.correctOptionId === option.id ? "✓" : option.label}
+                          {question.correctOptionId === option.id ? <UiIcon name="tick" size={14} /> : option.label}
                         </button>
                         <input
                           aria-label={`Option ${option.label} text`}
@@ -2282,7 +2211,7 @@ function CreateExamModal({
                     }
               }
             >
-              {step === 1 ? "Cancel" : "← Back to setup"}
+              {step === 1 ? "Cancel" : <><UiIcon name="back" /> Back to setup</>}
             </button>
             {step === 1 ? (
               <button

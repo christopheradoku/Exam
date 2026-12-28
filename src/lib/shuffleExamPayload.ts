@@ -58,16 +58,14 @@ function shuffleOnce(payload: ExamPayload, seed: string): ExamPayload {
     ...payload,
     paper1: shuffled(payload.paper1, random).map((question) => ({
       ...question,
-      options: shuffled<ObjectiveOption>(question.options, random).map((option, index) => ({
+      options: (question.options.some((option) => /\b(above|below|both [a-e] and [a-e]|[a-e] (?:and|or) [a-e] only)\b/i.test(option.text))
+        ? question.options : shuffled<ObjectiveOption>(question.options, random)).map((option, index) => ({
         ...option,
         label: String.fromCharCode(65 + index),
       })),
     })),
-    // Nested parts stay attached to their parent while top-level theory questions move.
-    paper2: shuffled(payload.paper2, random).map((question) => ({
-      ...question,
-      parts: question.parts?.map((part) => ({ ...part })),
-    })),
+    // Preserve written question numbers for subparts and handwritten uploads.
+    paper2: payload.paper2,
   }
 }
 

@@ -150,7 +150,13 @@ export async function gradeTheoryAnswers(
       const content = data.choices?.[0]?.message?.content
       if (typeof content !== "string") throw new Error("Vision model returned no grading result")
       const grade = JSON.parse(content) as TheoryGrade
-      return { ...grade, questionId: question.id, maxMarks: question.marks, awardedMarks: Math.max(0, Math.min(question.marks, Number(grade.awardedMarks) || 0)) }
+      if (!Number.isFinite(grade.awardedMarks)) throw new Error("Invalid handwritten grade. Retry grading.")
+      return {
+        questionId: question.id, maxMarks: question.marks,
+        awardedMarks: Math.max(0, Math.min(question.marks, grade.awardedMarks)),
+        workedOutSolution: typeof grade.workedOutSolution === "string" ? grade.workedOutSolution : "",
+        feedback: typeof grade.feedback === "string" ? grade.feedback : "",
+      }
     }))
     return [...typedGrades, ...photoGrades]
   }
@@ -159,5 +165,19 @@ export async function gradeTheoryAnswers(
     JSON.stringify({ questions, studentAnswers }),
   )
   if (!Array.isArray(result.grades)) throw new Error("Groq returned no theory grades")
-  return result.grades
+  // The teacher's paper defines both the set of questions and all mark ceilings.
+  if (result.grades.length !== questions.length)
+    throw new Error("Incomplete theory result. Retry grading.")
+  return questions.map((question) => {
+    const grade = result.grades.find((item) => item?.questionId === question.id)
+    if (!grade || !Number.isFinite(grade.awardedMarks))
+      throw new Error("Invalid theory result. Retry grading.")
+    return {
+      questionId: question.id,
+      maxMarks: question.marks,
+      awardedMarks: Math.min(question.marks, Math.max(0, grade.awardedMarks)),
+      workedOutSolution: typeof grade.workedOutSolution === "string" ? grade.workedOutSolution : "",
+      feedback: typeof grade.feedback === "string" ? grade.feedback : "",
+    }
+  })
 }

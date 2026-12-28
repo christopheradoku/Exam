@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getStudentForRequest } from "../../../../server/studentAuth"
 import { listExams } from "../../../../server/examStore"
+import { uploadDeadline } from "../../../../server/examAttempts"
 import type { ExamAttempt, PortalExam } from "../../../../src/lib/portalTypes"
 import { defaultGradeBands } from "../../../../src/lib/portalTypes"
 import type { StudentAggregate, StudentExamAssignment } from "../../../../src/lib/studentTypes"
@@ -77,7 +78,7 @@ function getStudentAggregate(
 
 function examAssignment(
   exam: PortalExam,
-  student: { id: string; studentNumber: string; waecCandidateNumber?: string },
+  student: { id: string; studentNumber: string; waecCandidateNumber?: string; classId: string; assignedExamIds: string[] },
 ): StudentExamAssignment {
   const now = Date.now()
   const attempts = exam.attempts
@@ -88,20 +89,21 @@ function examAssignment(
   const maxAttempts = Math.max(1, Math.floor(Number(exam.maxAttempts) || 1))
   const attemptsUsed = completedAttempts.length
   const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed)
-  const nowWithinExamWindow = now >= Date.parse(exam.startTime) && now <= Date.parse(exam.endTime)
+  const assigned = student.assignedExamIds.includes(exam.id) || !!exam.assignedClassIds?.includes(student.classId)
+  const nowWithinExamWindow = now >= Date.parse(exam.startTime) && now < Date.parse(exam.endTime)
   const start = exam.candidateStartTimes?.[student.id]
   const activeStart = Boolean(
-    start && nowWithinExamWindow &&
+    assigned && start && now < uploadDeadline(exam, student.id, start) &&
     (!latest || Date.parse(start.startedAt) > Date.parse(latest.submittedAt)),
   )
-  const canRetry = attemptsUsed > 0 && attemptsRemaining > 0 && nowWithinExamWindow && !activeStart
+  const canRetry = assigned && attemptsUsed > 0 && attemptsRemaining > 0 && nowWithinExamWindow && !activeStart
   let status: StudentExamAssignment["status"]
   if (activeStart) status = "in-progress"
   else if (latest?.status === "graded") status = "graded"
   else if (latest?.status === "submitted") status = "submitted"
   else {
     if (now < Date.parse(exam.startTime)) status = "upcoming"
-    else if (now > Date.parse(exam.endTime)) status = "expired"
+    else if (!assigned || now >= Date.parse(exam.endTime)) status = "expired"
     else status = "ready"
   }
   const attempt = latest
@@ -149,6 +151,7 @@ function examAssignment(
 export async function GET(request: NextRequest) {
   const student = await getStudentForRequest(request)
   if (!student) return NextResponse.json({ error: "Sign in to view your exams." }, { status: 401, headers: { "Cache-Control": "private, no-store" } })
+  if (student.mustChangePassword) return NextResponse.json({ student, exams: [] })
   const assignedIds = new Set(student.assignedExamIds)
   const exams = (await listExams())
     .filter((exam) =>
